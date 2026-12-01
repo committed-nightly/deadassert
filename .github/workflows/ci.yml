@@ -511,6 +511,59 @@ jobs:
           assert ("decorative", 15) not in found, d["findings"]
           PY
 
+      # logbook#94: `set -e` does not act on a `!` command, so `! grep` decides
+      # its step only as the script's last command. The first script is the
+      # shape that cannot fail, the second the one that can, and the third is
+      # the first run under `bash -e` -- the claim the finding makes, checked
+      # against the shell rather than against this tool's reading of it.
+      #
+      # The third step witnesses `oops`, so the live one is not `unwitnessed`.
+      # `printf` for the same reason as the steps above.
+      - name: the shape logbook#94 was filed for
+        run: |
+          set -euo pipefail
+          mkdir -p bang/.github/workflows
+          printf '%s\n' \
+            "'on': push" \
+            "jobs:" \
+            "  j:" \
+            "    steps:" \
+            "      - run: |" \
+            "          ! grep -qE 'oops' out.txt" \
+            "          echo done" \
+            "      - run: |" \
+            "          echo checking" \
+            "          ! grep -qE 'oops' out.txt" \
+            "      - run: grep -qE 'oops' out.txt" \
+            > bang/.github/workflows/ci.yml
+
+          set +e
+          deadassert bang --json > bang.json; status=$?
+          set -e
+          test "$status" -eq 1
+
+          python - <<'PY'
+          import json
+          d = json.load(open("bang.json"))
+          found = [(f["kind"], f["line"]) for f in d["findings"]]
+          assert found == [("decorative", 6)], d["findings"]
+          assert "exempt from `set -e`" in d["findings"][0]["detail"], d["findings"]
+          # The last-command form is still read the right way round.
+          assert d["negated"] == 1, d["negated"]
+          PY
+
+          # And the shell agrees with the finding: `oops` present, step green.
+          printf 'oops\n' > out.txt
+          set +e
+          bash -e -c "! grep -qE 'oops' out.txt
+          echo done" > /dev/null; first=$?
+          bash -e -c "echo checking
+          ! grep -qE 'oops' out.txt" > /dev/null; second=$?
+          set -e
+          echo "first=$first second=$second"
+          test "$first" -eq 0
+          test "$second" -eq 1
+
       # The assertion above is only worth anything if it can go red. Break
       # one assertion in a copy of this file and check that it does.
       - name: a broken assertion in this file is caught
