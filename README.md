@@ -113,7 +113,7 @@ verdict about the greps rather than about the file. See `not read:` below.
 | `prefix` | names a whole output line but matches it as a substring |
 | `swallowed` | its failure is discarded, by `\|\| true` or similar |
 | `masked` | its exit status is thrown away by its position in a pipeline |
-| `decorative` | it picks a branch, and neither branch can fail the step |
+| `decorative` | it picks a branch and neither branch can fail the step, or it is a `!` command with something after it |
 
 `not read` is not in that table on purpose. The five kinds are verdicts on
 an assertion; `not read` is the admission that there was an assertion there
@@ -202,6 +202,21 @@ stops being reported.
   above is still too generous, and it is known rather than fixed: the branch is
   split into commands, and a nested `if` is one command whose condition is not
   read. It is the next thing to do here.
+- **A `!` command decides the step only as the script's last command.**
+  `set -e` does not act on a status that `!` produced — that is POSIX, and
+  `pipefail` does not change it — so in
+
+  ```sh
+  ! grep -qE 'oops' out.txt
+  echo done
+  ```
+
+  the step passes whether or not `oops` is there, and that line is
+  `decorative`. Move `echo done` above it, or follow it with a bare `exit`,
+  and it is the step's verdict again. Inside an `if`, a loop or a `case`,
+  "last" depends on which branch runs, so a `!` command there is declined
+  and printed under `not decided:`. If you want a negated check that works
+  wherever it sits, `if grep -qE 'oops' out.txt; then exit 1; fi` does.
 - **`unwitnessed` is a smell, not a proof.** It says nothing in *these
   workflows* establishes the string can appear. The proof may well live in a
   unit test, where it is arguably better placed. What the finding is really
