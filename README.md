@@ -113,7 +113,7 @@ verdict about the greps rather than about the file. See `not read:` below.
 | `prefix` | names a whole output line but matches it as a substring |
 | `swallowed` | its failure is discarded, by `\|\| true` or similar |
 | `masked` | its exit status is thrown away by its position in a pipeline |
-| `decorative` | it picks a branch and neither branch can fail the step, or it is a `!` command with something after it |
+| `decorative` | it picks a branch and neither branch can fail the step, or it is a `!` command or the left of an `&&` with something after it |
 
 `not read` is not in that table on purpose. The five kinds are verdicts on
 an assertion; `not read` is the admission that there was an assertion there
@@ -217,6 +217,10 @@ stops being reported.
   "last" depends on which branch runs, so a `!` command there is declined
   and printed under `not decided:`. If you want a negated check that works
   wherever it sits, `if grep -qE 'oops' out.txt; then exit 1; fi` does.
+
+  The left side of an `&&` list has the same exemption, negated or not:
+  `grep -q ok out.txt && echo ok` fails the step when it is the last command
+  and is `decorative` with anything after it.
 - **`unwitnessed` is a smell, not a proof.** It says nothing in *these
   workflows* establishes the string can appear. The proof may well live in a
   unit test, where it is arguably better placed. What the finding is really
