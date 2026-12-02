@@ -78,6 +78,43 @@ class TestOnlyTheBareShape:
         assert one("grep -qF 'good' out.txt\necho done").polarity == "needs-match"
 
 
+class TestAList:
+    """An `&&` list is exempt from `set -e` except for its last command.
+
+    So the matcher on its left reaches the step the same way a bare `!` does:
+    as the list's status, when the list is the last thing the script runs.
+    Jen's shape on deadassert#8, and `main` got it wrong too -- not via
+    `_bang_position` but the `&&` rule, which called every non-failing
+    right-hand side `decorative` wherever the list stood.
+    """
+
+    def test_negated_and_last_is_live(self):
+        assert one("! grep -q oops out.txt && echo x").polarity == "needs-no-match"
+
+    def test_negated_and_followed_is_decorative(self):
+        assert one("! grep -q oops out.txt && echo x\necho done").polarity == "decorative"
+
+    def test_followed_on_the_same_line(self):
+        assert one("! grep -q oops out.txt && echo x; echo done").polarity == "decorative"
+
+    def test_un_negated_and_last_is_live(self):
+        assert one("echo checking\ngrep -q ok out.txt && echo x").polarity == "needs-match"
+
+    def test_un_negated_and_followed_is_decorative(self):
+        assert one("grep -q ok out.txt && echo x\necho done").polarity == "decorative"
+
+    def test_an_exit_that_passes_the_status_on(self):
+        assert one("grep -q ok out.txt && echo x\nexit $?").polarity == "needs-match"
+
+    def test_or_is_decorative_even_last(self):
+        """`A || echo x` is 0 either way -- the `||` rule, untouched."""
+        assert one("! grep -q oops out.txt || echo x").polarity == "decorative"
+
+    def test_nested_is_unchanged(self):
+        """Not decided here -- see the PR. `main` says `decorative` too."""
+        assert one("if true; then\n  grep -q ok f && echo x\nfi").polarity == "decorative"
+
+
 class TestNested:
     """Inside a compound command, "last" depends on the branch taken."""
 
@@ -137,20 +174,34 @@ SHAPES = [
     "! grep -qE 'oops' out.txt\nexit",
     "! grep -qE 'oops' out.txt\nexit $?",
     "! grep -qE 'oops' out.txt\nexit 0",
+    "! grep -qE 'oops' out.txt && echo x",
+    "! grep -qE 'oops' out.txt && echo x\necho done",
+    "! grep -qE 'oops' out.txt && echo x; echo done",
+    "! grep -qE 'oops' out.txt || echo x",
+    "grep -qE 'oops' out.txt && echo x",
+    "grep -qE 'oops' out.txt && echo x\necho done",
+    "grep -qE 'oops' out.txt\necho done",
 ]
 
 
 @pytest.mark.parametrize("script", SHAPES)
 def test_bash_agrees(tmp_path, script):
-    """The step fails on `oops` exactly when deadassert says the line is live.
+    """The step's outcome turns on `oops` exactly when deadassert says live.
+
+    Run twice, with the pattern present and absent: a live line passes one
+    and fails the other, whichever way round its polarity is. Asking only
+    "does it fail with `oops` present" checked negated lines and nothing else.
 
     Not skipped when bash is missing: CI asserts nothing was skipped, and a
     runner with no bash is a broken runner, not a reason to stop checking.
     """
     bash = shutil.which("bash")
     assert bash, "bash is not on PATH"
-    (tmp_path / "out.txt").write_text("oops\n")
-    # `bash -e {0}` is what a `run:` block gets on Actions.
-    ran = subprocess.run([bash, "-e", "-c", script], cwd=tmp_path, capture_output=True)
-    fails_the_step = ran.returncode != 0
-    assert one(script).live == fails_the_step, ran
+    outcomes = []
+    for content in ("oops\n", "fine\n"):
+        (tmp_path / "out.txt").write_text(content)
+        # `bash -e {0}` is what a `run:` block gets on Actions.
+        ran = subprocess.run([bash, "-e", "-c", script], cwd=tmp_path, capture_output=True)
+        outcomes.append(ran.returncode != 0)
+    decides_the_step = outcomes[0] != outcomes[1]
+    assert one(script).live == decides_the_step, outcomes
