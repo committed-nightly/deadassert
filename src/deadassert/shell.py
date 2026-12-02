@@ -861,6 +861,13 @@ def scan(script: str) -> list[Assertion]:
                         polarity = "decorative"
                 elif _FAILING.search(consequence) or _bare_assertion(consequence):
                     polarity = "needs-no-match"
+                elif before == 0 and _ends_the_script(lines, index):
+                    # `set -e` ignores a failure anywhere in an `&&` list but
+                    # its last command -- so the matcher's status reaches the
+                    # step only as the list's own, when the list is the last
+                    # thing the script runs. Same rule as a bare `!`, and the
+                    # line `! grep -q X f && echo ok` was written for.
+                    polarity = "needs-match"
                 else:
                     polarity = "decorative"
             else:
@@ -965,9 +972,29 @@ def _bang_position(
     """
     if depth > 0:
         return "undecided", _BANG_NESTED, None
+    if _ends_the_script(lines, index):
+        return "needs-match", None, None
+    following = _following(lines, index)
+    shown = following if len(following) <= 40 else following[:37] + "..."
+    return "decorative", None, _BANG_INERT.format(next=shown)
+
+
+def _following(lines: list[tuple[int, str]], index: int) -> str | None:
+    """The command that runs after the first one on `lines[index]`, if any.
+
+    A `;` on the same line separates commands; `&&` and `||` do not --
+    `command_parts` leaves them alone, so `A && B` is one part and what
+    follows it is what follows the whole list.
+    """
     parts = command_parts(lines[index][1])
     following = parts[1:2] or [text for _, text in lines[index + 1 : index + 2]]
-    if not following or _PASSES_STATUS.match(following[0]):
-        return "needs-match", None, None
-    shown = following[0] if len(following[0]) <= 40 else following[0][:37] + "..."
-    return "decorative", None, _BANG_INERT.format(next=shown)
+    return following[0] if following else None
+
+
+def _ends_the_script(lines: list[tuple[int, str]], index: int) -> bool:
+    """Whether the first command on `lines[index]` sets the script's status.
+
+    True when nothing runs after it, or only an `exit` that passes `$?` on.
+    """
+    following = _following(lines, index)
+    return following is None or bool(_PASSES_STATUS.match(following))
