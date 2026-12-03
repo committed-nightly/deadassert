@@ -194,6 +194,11 @@ class TestNested:
         found = one("if true; then\n  (\n  ! grep -qE 'oops' out.txt\n  )\nfi")
         assert found.polarity == "undecided"
 
+    def test_an_if_that_never_closes_is_declined(self):
+        """bash will not run it at all, so "last" means nothing."""
+        found = one("if true; then\n  grep -q ok f && echo x")
+        assert found.polarity == "undecided"
+
 
 class TestReported:
     def test_the_finding_says_why(self, tmp_path):
