@@ -90,6 +90,9 @@ class Assertion:
     anchored: bool
     #: Set when the shape was recognised but not decided. Never a finding.
     undecided: str | None = None
+    #: Set on a finding polarity whose kind's usual sentence would be wrong
+    #: about this one -- why *this* assertion cannot fail the step.
+    reason: str | None = None
 
     @property
     def live(self) -> bool:
@@ -238,6 +241,22 @@ def command_parts(text: str) -> list[str]:
     alone -- not splitting declines rather than over-claims, and nothing in
     37 workflow files backgrounds a command in a branch.
     """
+    return _scan_commands(text)[0]
+
+
+def nesting_delta(text: str) -> int:
+    """How many compound commands `text` leaves open: `if ...; then` is 1, `fi` is -1.
+
+    Counted by the same scanner as `command_parts`, so an `if` inside quotes or
+    after `echo` opens nothing. A brace group or subshell left open on a line of
+    its own counts too; `logical_lines` normally joins those, but falls back to
+    one line at a time when the script's braces do not balance.
+    """
+    return _scan_commands(text)[1]
+
+
+def _scan_commands(text: str) -> tuple[list[str], int]:
+    """`command_parts` and `nesting_delta` in one pass. See both."""
     parts: list[str] = []
     start = 0
     quote: str | None = None
@@ -312,7 +331,7 @@ def command_parts(text: str) -> list[str]:
         index += 1
     parts.append(text[start:])
     stripped = (LEADING_KEYWORD.sub("", part.strip()) for part in parts)
-    return [part for part in stripped if part]
+    return [part for part in stripped if part], block + braces + parens
 
 
 def function_spans(script: str) -> list[tuple[int, int, str]]:
@@ -796,8 +815,13 @@ def scan(script: str) -> list[Assertion]:
     lines = logical_lines(script)
     spans = function_spans(script)
     found: list[Assertion] = []
+    #: How many compound commands are open at the start of each line. Only
+    #: `_bang_position` reads it, and only to know whether it is at the top.
+    depth = 0
 
     for index, (lineno, text) in enumerate(lines):
+        before, depth = depth, depth + nesting_delta(text)
+        depth = max(depth, 0)
         if not any(name in text for name in MATCHERS):
             continue
         if in_function(spans, lineno):
@@ -805,6 +829,8 @@ def scan(script: str) -> list[Assertion]:
 
         polarity: str | None = None
         undecided: str | None = None
+        reason: str | None = None
+        bare = False
         condition = text
 
         head = re.match(r"^(?:el)?if\s+(.*?)(?:;\s*then\b|$)", text)
@@ -835,11 +861,22 @@ def scan(script: str) -> list[Assertion]:
                         polarity = "decorative"
                 elif _FAILING.search(consequence) or _bare_assertion(consequence):
                     polarity = "needs-no-match"
+                elif before == 0 and _ends_the_script(lines, index):
+                    # `set -e` ignores a failure anywhere in an `&&` list but
+                    # its last command -- so the matcher's status reaches the
+                    # step only as the list's own, when the list is the last
+                    # thing the script runs. Same rule as a bare `!`, and the
+                    # line `! grep -q X f && echo ok` was written for.
+                    polarity = "needs-match"
                 else:
                     polarity = "decorative"
             else:
                 # A bare command under `bash -e`: a non-zero status ends the step.
                 polarity = "needs-match"
+                bare = True
+
+        if bare and condition.lstrip().startswith("!"):
+            polarity, undecided, reason = _bang_position(lines, index, before)
 
         negated_pipeline = False
         condition = condition.strip()
@@ -886,6 +923,78 @@ def scan(script: str) -> list[Assertion]:
                     fixed=fixed,
                     anchored=anchored,
                     undecided=why,
+                    reason=reason if this == "decorative" else None,
                 )
             )
     return found
+
+
+#: A command that ends the script with the status of the one before it, so
+#: a `!` command followed by one of these is still the step's verdict.
+_PASSES_STATUS = re.compile(r'^(?:exit|return)(?:\s+"?\$\?"?)?\s*;?\s*$')
+
+_BANG_INERT = (
+    "a command negated with `!` is exempt from `set -e`, so it can only fail the "
+    "step as the script's last command, and this one is followed by `{next}`"
+)
+
+_BANG_NESTED = (
+    "a command negated with `!` is exempt from `set -e`, so only its position "
+    "decides whether it fails the step, and inside a compound command that "
+    "depends on which branch runs and what runs after it"
+)
+
+
+def _bang_position(
+    lines: list[tuple[int, str]], index: int, depth: int
+) -> tuple[str, str | None, str | None]:
+    """`(polarity, undecided, reason)` for a bare `!` command -- logbook#94.
+
+    `set -e` does not act on a pipeline preceded by `!`. That is POSIX, and it
+    is bash, and `pipefail` does not change it. So `! grep -q X f` fails a
+    step for exactly one reason: it is the last command the script runs, and
+    its status becomes the script's. Put `echo done` after it and the line's
+    status is thrown away whatever the pattern does -- the step passes when
+    `X` is there, which is the one thing the line was written to stop.
+
+    Polarity is returned *before* the `!` is applied, as everywhere else in
+    `scan`: `needs-match` for a command that does reach the step, which the
+    `!` then turns into `needs-no-match`.
+
+    The last-command case keeps its verdict. It is how most negated
+    assertions are written, and calling it `decorative` would replace this
+    false negative with a false positive on a working line -- logbook#73's
+    complaint.
+
+    Nested inside an `if`, a loop or a `case`, "last" depends on which branch
+    runs and on everything after the block, so this declines rather than
+    guess. `depth` is the nesting the line starts at.
+    """
+    if depth > 0:
+        return "undecided", _BANG_NESTED, None
+    if _ends_the_script(lines, index):
+        return "needs-match", None, None
+    following = _following(lines, index)
+    shown = following if len(following) <= 40 else following[:37] + "..."
+    return "decorative", None, _BANG_INERT.format(next=shown)
+
+
+def _following(lines: list[tuple[int, str]], index: int) -> str | None:
+    """The command that runs after the first one on `lines[index]`, if any.
+
+    A `;` on the same line separates commands; `&&` and `||` do not --
+    `command_parts` leaves them alone, so `A && B` is one part and what
+    follows it is what follows the whole list.
+    """
+    parts = command_parts(lines[index][1])
+    following = parts[1:2] or [text for _, text in lines[index + 1 : index + 2]]
+    return following[0] if following else None
+
+
+def _ends_the_script(lines: list[tuple[int, str]], index: int) -> bool:
+    """Whether the first command on `lines[index]` sets the script's status.
+
+    True when nothing runs after it, or only an `exit` that passes `$?` on.
+    """
+    following = _following(lines, index)
+    return following is None or bool(_PASSES_STATUS.match(following))

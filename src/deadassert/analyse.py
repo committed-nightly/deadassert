@@ -22,7 +22,9 @@ Four kinds, and the first one is why this tool exists.
 `swallowed`, `masked`, `decorative`
     The assertion's exit status never reaches the step's: discarded by
     `|| true`, thrown away by its position in a pipeline, or used only to
-    pick which branch prints something.
+    pick which branch prints something. `decorative` also covers a `!`
+    command with another command after it, because `set -e` ignores a
+    negated status and the next command overwrites it -- logbook#94.
 
 The witness rule is deliberately generous, because a false positive here
 costs more than a miss. A pattern counts as witnessed if any `needs-match`
@@ -378,6 +380,7 @@ def analyse(
                 "so the step passes either way",
                 "decorative": "it chooses which branch runs, and neither branch can fail the step",
             }[assertion.polarity]
+            detail = assertion.reason or detail
             result.findings.append(
                 Finding(
                     kind=assertion.polarity,
