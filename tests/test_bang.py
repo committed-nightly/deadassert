@@ -106,6 +106,16 @@ class TestAList:
     def test_an_exit_that_passes_the_status_on(self):
         assert one("grep -q ok out.txt && echo x\nexit $?").polarity == "needs-match"
 
+    def test_the_finding_says_what_follows(self):
+        """Not "it chooses which branch runs" -- there is no branch."""
+        found = one("grep -q ok out.txt && echo x\necho done")
+        assert "left of `&&` is exempt from `set -e`" in found.reason
+        assert "followed by `echo done`" in found.reason
+
+    def test_inside_an_if_it_names_what_follows_the_if(self):
+        found = one("if true; then\n  grep -q ok f && echo x\nfi\necho done")
+        assert "followed by `echo done`" in found.reason
+
     def test_or_is_decorative_even_last(self):
         """`A || echo x` is 0 either way -- the `||` rule, untouched."""
         assert one("! grep -q oops out.txt || echo x").polarity == "decorative"

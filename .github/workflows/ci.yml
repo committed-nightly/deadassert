@@ -564,6 +564,64 @@ jobs:
           test "$first" -eq 0
           test "$second" -eq 1
 
+      # logbook#101: an `if` hands out its last command's status, so an `&&`
+      # list last in its branch is the step's verdict when the `if` is last.
+      # `main` called both of the first two `decorative`; only the first is.
+      # The third is in a loop, where only the last iteration's grep counts,
+      # and is declined rather than guessed. Then `bash -e` is asked.
+      - name: the shape logbook#101 was filed for
+        run: |
+          set -euo pipefail
+          mkdir -p inif/.github/workflows
+          printf '%s\n' \
+            "'on': push" \
+            "jobs:" \
+            "  j:" \
+            "    steps:" \
+            "      - run: |" \
+            "          if true; then" \
+            "            grep -qE 'oops' out.txt && echo x" \
+            "          fi" \
+            "          echo done" \
+            "      - run: |" \
+            "          if true; then" \
+            "            grep -qE 'oops' out.txt && echo x" \
+            "          fi" \
+            "      - run: |" \
+            "          for f in out.txt; do" \
+            "            grep -qE 'oops' \"\$f\" && echo x" \
+            "          done" \
+            > inif/.github/workflows/ci.yml
+
+          set +e
+          deadassert inif --json > inif.json; status=$?
+          set -e
+          test "$status" -eq 1
+
+          python - <<'PY'
+          import json
+          d = json.load(open("inif.json"))
+          found = [(f["kind"], f["line"]) for f in d["findings"]]
+          assert found == [("decorative", 7)], d["findings"]
+          assert "followed by `echo done`" in d["findings"][0]["detail"], d["findings"]
+          undecided = [u["where"] for u in d["undecided"]]
+          assert undecided == ["ci.yml:16"], d["undecided"]
+          PY
+
+          printf 'fine\n' > out.txt
+          set +e
+          bash -e -c "if true; then
+            grep -qE 'oops' out.txt && echo x
+          fi
+          echo done" > /dev/null; first=$?
+          bash -e -c "if true; then
+            grep -qE 'oops' out.txt && echo x
+          fi" > /dev/null; second=$?
+          set -e
+          echo "first=$first second=$second"
+          test "$first" -eq 0
+          test "$second" -eq 1
+
       # The assertion above is only worth anything if it can go red. Break
       # one assertion in a copy of this file and check that it does.
       - name: a broken assertion in this file is caught

@@ -899,13 +899,16 @@ def scan(script: str) -> list[Assertion]:
                     # line `! grep -q X f && echo ok` was written for. Inside
                     # an `if` that means last in its branch, with the `if`
                     # itself last -- logbook#101.
-                    ends, _ = _reaches_the_end(lines, index, before, enclosing)
+                    ends, following = _reaches_the_end(lines, index, before, enclosing)
                     if ends:
                         polarity = "needs-match"
                     elif ends is None:
                         polarity, undecided = "undecided", _LIST_NESTED
                     else:
+                        # Not "it chooses which branch runs": the status is
+                        # thrown away by what comes next, so say what that is.
                         polarity = "decorative"
+                        reason = _LIST_INERT.format(next=_shown(following))
             else:
                 # A bare command under `bash -e`: a non-zero status ends the step.
                 polarity = "needs-match"
@@ -980,6 +983,11 @@ _BANG_NESTED = (
     "depends on which iteration or branch runs last"
 )
 
+_LIST_INERT = (
+    "a matcher on the left of `&&` is exempt from `set -e`, so it can only fail the "
+    "step as the script's last status, and this list is followed by `{next}`"
+)
+
 _LIST_NESTED = (
     "a matcher on the left of `&&` is exempt from `set -e`, so it reaches the step "
     "only as the script's last status, and inside a loop or a `case` that "
@@ -1016,8 +1024,12 @@ def _bang_position(
         return "undecided", _BANG_NESTED, None
     if ends:
         return "needs-match", None, None
-    shown = following if len(following) <= 40 else following[:37] + "..."
-    return "decorative", None, _BANG_INERT.format(next=shown)
+    return "decorative", None, _BANG_INERT.format(next=_shown(following))
+
+
+def _shown(command: str) -> str:
+    """`command`, short enough to quote inside a sentence."""
+    return command if len(command) <= 40 else command[:37] + "..."
 
 
 #: What a part of a command list starts with, for `_reaches_the_end`.

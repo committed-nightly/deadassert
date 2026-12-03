@@ -213,14 +213,28 @@ stops being reported.
 
   the step passes whether or not `oops` is there, and that line is
   `decorative`. Move `echo done` above it, or follow it with a bare `exit`,
-  and it is the step's verdict again. Inside an `if`, a loop or a `case`,
-  "last" depends on which branch runs, so a `!` command there is declined
-  and printed under `not decided:`. If you want a negated check that works
+  and it is the step's verdict again. If you want a negated check that works
   wherever it sits, `if grep -qE 'oops' out.txt; then exit 1; fi` does.
 
   The left side of an `&&` list has the same exemption, negated or not:
   `grep -q ok out.txt && echo ok` fails the step when it is the last command
   and is `decorative` with anything after it.
+
+  Inside an `if`, "last" is worked out: an `if` hands on the status of the
+  last command it ran, so
+
+  ```sh
+  if [ -f out.txt ]; then
+    grep -q ok out.txt && echo ok
+  fi
+  ```
+
+  is the step's verdict when the `if` is the last thing in the script, and
+  `decorative` with anything after the `fi` — or after the line, inside the
+  branch. Inside a loop or a `case` it is declined and printed under
+  `not decided:`: a loop's status is its last iteration's, so only one of the
+  greps it runs decides the step, and that is not a claim worth making about
+  the line.
 - **`unwitnessed` is a smell, not a proof.** It says nothing in *these
   workflows* establishes the string can appear. The proof may well live in a
   unit test, where it is arguably better placed. What the finding is really
