@@ -106,25 +106,79 @@ class TestAList:
     def test_an_exit_that_passes_the_status_on(self):
         assert one("grep -q ok out.txt && echo x\nexit $?").polarity == "needs-match"
 
+    def test_the_finding_says_what_follows(self):
+        """Not "it chooses which branch runs" -- there is no branch."""
+        found = one("grep -q ok out.txt && echo x\necho done")
+        assert "left of `&&` is exempt from `set -e`" in found.reason
+        assert "followed by `echo done`" in found.reason
+
+    def test_inside_an_if_it_names_what_follows_the_if(self):
+        found = one("if true; then\n  grep -q ok f && echo x\nfi\necho done")
+        assert "followed by `echo done`" in found.reason
+
     def test_or_is_decorative_even_last(self):
         """`A || echo x` is 0 either way -- the `||` rule, untouched."""
         assert one("! grep -q oops out.txt || echo x").polarity == "decorative"
 
-    def test_nested_is_unchanged(self):
-        """Not decided here -- see the PR. `main` says `decorative` too."""
-        assert one("if true; then\n  grep -q ok f && echo x\nfi").polarity == "decorative"
 
+class TestInsideAnIf:
+    """logbook#101: an `if` hands out its last command's status.
 
-class TestNested:
-    """Inside a compound command, "last" depends on the branch taken."""
+    So a list or `!` command that is last in its branch is the `if`'s status,
+    and reaches the step when the `if` is itself last. `main` called the
+    first of these `decorative` -- the issue's shape -- and declined the `!`
+    ones without looking.
+    """
 
     @pytest.mark.parametrize(
         "script",
         [
-            "if true; then\n  ! grep -qE 'oops' out.txt\nfi",
-            "if true; then\n  ! grep -qE 'oops' out.txt\nfi\necho done",
+            "if true; then\n  grep -q ok f && echo x\nfi",
+            "if true; then\n  grep -q ok f && echo x; fi",
+            "if true; then\n  grep -q ok f && echo x\nelse\n  echo y\nfi",
+            "if true; then\n  grep -q ok f && echo x; else echo y; fi",
+            "if false; then\n  echo y\nelse\n  grep -q ok f && echo x\nfi",
+            "if true; then\n  if true; then\n    grep -q ok f && echo x\n  fi\nfi",
+            "if true; then\n  grep -q ok f && echo x\nfi\nexit $?",
+            "if true; then\n  grep -q ok f && echo x\nelif true; then\n"
+            "  if true; then echo a; fi\n  echo b\nfi",
+        ],
+    )
+    def test_last_in_a_last_if_is_live(self, script):
+        assert one(script).polarity == "needs-match"
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "if true; then\n  grep -q ok f && echo x\nfi\necho done",
+            "if true; then\n  grep -q ok f && echo x\n  echo y\nfi",
+            "if true; then\n  grep -q ok f && echo x; echo y\nfi",
+            "if true; then\n  if true; then\n    grep -q ok f && echo x\n  fi\n  echo y\nfi",
+            "if true; then\n  grep -q ok f && echo x\nelse\n  echo y\nfi\necho done",
+            "for f in a; do\n  grep -q ok f && echo x\n  echo y\ndone",
+        ],
+    )
+    def test_followed_is_decorative(self, script):
+        assert one(script).polarity == "decorative"
+
+    def test_a_negated_command_last_in_a_last_if_is_live(self):
+        assert one("if true; then\n  ! grep -qE 'oops' out.txt\nfi").polarity == "needs-no-match"
+
+    def test_a_negated_command_says_what_follows_the_if(self):
+        found = one("if true; then\n  ! grep -qE 'oops' out.txt\nfi\necho done")
+        assert found.polarity == "decorative"
+        assert "followed by `echo done`" in found.reason
+
+
+class TestNested:
+    """Inside a loop or a `case`, "last" depends on the iteration or branch."""
+
+    @pytest.mark.parametrize(
+        "script",
+        [
             "for f in a b; do\n  ! grep -qE 'oops' \"$f\"\ndone",
             "case x in\n  x)\n    ! grep -qE 'oops' out.txt\n    ;;\nesac",
+            "while true; do\n  if true; then\n    ! grep -qE 'oops' out.txt\n  fi\ndone",
         ],
     )
     def test_declined_with_a_reason(self, script):
@@ -132,13 +186,28 @@ class TestNested:
         assert found.polarity == "undecided"
         assert "exempt from `set -e`" in found.undecided
 
-    def test_a_block_that_has_closed_is_not_nesting(self):
-        script = "if true; then\n  echo a\nfi\n! grep -qE 'oops' out.txt"
-        assert one(script).polarity == "needs-no-match"
+    @pytest.mark.parametrize(
+        "script",
+        [
+            'for f in a b; do\n  grep -q ok "$f" && echo x\ndone',
+            "case x in\n  x)\n    grep -q ok f && echo x\n    ;;\n  y)\n    echo y\n    ;;\nesac",
+        ],
+    )
+    def test_a_list_is_declined_too(self, script):
+        """`main` called these `decorative`. The last iteration's grep does decide."""
+        found = one(script)
+        assert found.polarity == "undecided"
+        assert "left of `&&`" in found.undecided
 
-    def test_a_keyword_in_an_argument_opens_nothing(self):
-        script = "echo if for while\n! grep -qE 'oops' out.txt"
-        assert one(script).polarity == "needs-no-match"
+    def test_an_open_subshell_is_declined(self):
+        """`nesting_delta` counts the `(` and the keyword stack does not."""
+        found = one("if true; then\n  (\n  ! grep -qE 'oops' out.txt\n  )\nfi")
+        assert found.polarity == "undecided"
+
+    def test_an_if_that_never_closes_is_declined(self):
+        """bash will not run it at all, so "last" means nothing."""
+        found = one("if true; then\n  grep -q ok f && echo x")
+        assert found.polarity == "undecided"
 
 
 class TestReported:
@@ -156,7 +225,7 @@ class TestReported:
         assert result.negated == 0
 
     def test_the_nested_reason_prints(self, tmp_path):
-        result = analyse.analyse(repo(tmp_path, "if true; then\n  ! grep -qE 'x' f\nfi"))
+        result = analyse.analyse(repo(tmp_path, "for f in a; do\n  ! grep -qE 'x' f\ndone"))
         assert result.findings == []
         [(_, why)] = result.undecided
         assert "exempt from `set -e`" in why
@@ -181,6 +250,25 @@ SHAPES = [
     "grep -qE 'oops' out.txt && echo x",
     "grep -qE 'oops' out.txt && echo x\necho done",
     "grep -qE 'oops' out.txt\necho done",
+    # logbook#101: inside an `if`.
+    "if true; then\n  grep -qE 'oops' out.txt && echo x\nfi",
+    "if true; then\n  grep -qE 'oops' out.txt && echo x; fi",
+    "if true; then\n  grep -qE 'oops' out.txt && echo x\nfi\necho done",
+    "if true; then\n  grep -qE 'oops' out.txt && echo x\n  echo y\nfi",
+    "if true; then\n  grep -qE 'oops' out.txt && echo x\nelse\n  echo y\nfi",
+    "if true; then\n  grep -qE 'oops' out.txt && echo x; else echo y; fi",
+    "if false; then\n  echo y\nelse\n  grep -qE 'oops' out.txt && echo x\nfi",
+    "if false; then\n  echo y\nelse\n  grep -qE 'oops' out.txt && echo x\nfi\necho done",
+    "if true; then\n  if true; then\n    grep -qE 'oops' out.txt && echo x\n  fi\nfi",
+    "if true; then\n  if true; then\n    grep -qE 'oops' out.txt && echo x\n  fi\n  echo y\nfi",
+    "if true; then\n  grep -qE 'oops' out.txt && echo x\nfi\nexit $?",
+    "if true; then\n  grep -qE 'oops' out.txt && echo x\nelif true; then\n"
+    "  if true; then echo a; fi\n  echo b\nfi",
+    "if true; then\n  ! grep -qE 'oops' out.txt\nfi",
+    "if true; then\n  ! grep -qE 'oops' out.txt\nfi\necho done",
+    "if true; then\n  ! grep -qE 'oops' out.txt\n  echo y\nfi",
+    "for f in a; do\n  grep -qE 'oops' out.txt && echo x\n  echo y\ndone",
+    "for f in a; do\n  ! grep -qE 'oops' out.txt\n  break\ndone",
 ]
 
 
