@@ -209,6 +209,22 @@ _COMMAND_KEYWORD = re.compile(r"(?:^|[;\s&|(){])(?:then|else|elif|do|in)$")
 #: the front of a part so the command behind one is visible to both.
 LEADING_KEYWORD = re.compile(r"^(?:then|else|elif|do|in)\s+")
 
+#: What ends a `case` clause, longest first so `;;&` is not read as `;;`.
+#: `;;` ends the `case`; `;&` runs the next clause's body; `;;&` tests the
+#: next clause's patterns, so what runs after it depends on the value.
+CLAUSE_TERMINATORS = (";;&", ";;", ";&")
+
+#: A `case` clause's patterns, `x)`, `a|b)`, `(*.txt)`, `"a b")`, on the
+#: front of a line. The word class leaves out what cannot be in an unquoted
+#: pattern -- blanks, parentheses, `|`, `;`, `&`, redirections -- which is
+#: also what keeps `(cd x && make)` and `$(cmd) arg` from matching.
+_PATTERN_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s()|;&<>'"])+"""
+CLAUSE_PATTERN = re.compile(rf"^\(?\s*{_PATTERN_WORD}(?:\s*\|\s*{_PATTERN_WORD})*\s*\)\s*")
+
+#: A clause terminator at the end of a line: never part of the command
+#: before it, and outside a `case` it is a syntax error.
+_TRAILING_TERMINATOR = re.compile(r"\s*;(?:;&?|&)\s*$")
+
 
 def _is_command(text: str, index: int) -> bool:
     """Whether the word at `index` stands where a command can start."""
@@ -242,14 +258,16 @@ def command_parts(text: str) -> list[str]:
     37 workflow files backgrounds a command in a branch.
     """
     stripped = (LEADING_KEYWORD.sub("", part.strip()) for part in _scan_commands(text)[0])
-    return [part for part in stripped if part]
+    return [part for part in stripped if part and part not in CLAUSE_TERMINATORS]
 
 
 def raw_command_parts(text: str) -> list[str]:
     """`command_parts` without dropping a leading `then`/`else`/`elif`/`do`.
 
     `_reaches_the_end` needs those: an `else` after a command ends that
-    command's branch rather than running after it.
+    command's branch rather than running after it. It needs a `case`
+    clause's `;;`, `;&` or `;;&` for the same reason, so those come back
+    too, each as a part of its own.
     """
     return [part.strip() for part in _scan_commands(text)[0] if part.strip()]
 
@@ -350,10 +368,45 @@ def _scan_commands(text: str) -> tuple[list[str], int, list[str]]:
             continue
         if ch == ";" and braces <= 0 and parens <= 0 and block <= 0:
             parts.append(text[start:index])
-            start = index + 1
+            # `;;`, `;&` and `;;&` end a `case` clause. Split as two `;`
+            # they came back as empty parts and were dropped, so nothing
+            # downstream could tell "end of this clause" from "the next
+            # command" -- logbook#102. Kept as a part of their own.
+            terminator = next(t for t in CLAUSE_TERMINATORS + (";",) if text.startswith(t, index))
+            if terminator != ";":
+                parts.append(terminator)
+            start = index + len(terminator)
+            index += len(terminator)
+            continue
         index += 1
     parts.append(text[start:])
     return parts, block + braces + parens, events
+
+
+def clause_bodies(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """`lines` with each `case` clause's `pattern)` taken off the front.
+
+    logbook#102. `x) grep -q ok f;;` reads as a command whose program is
+    `x)`, so no matcher is found on it, and a script whose one assertion is
+    written that way was told `No assertions here`. It is the same move as
+    `LEADING_KEYWORD` taking `then` off -- the command list starts after it.
+
+    Only a line whose innermost open block is a `case` is touched, because
+    that is the only place a pattern can stand. A `pattern)` with nothing
+    after it leaves an empty line, which reads as no command at all.
+    """
+    out: list[tuple[int, str]] = []
+    blocks: list[str] = []
+    for lineno, text in lines:
+        if blocks and blocks[-1] == "case":
+            text = CLAUSE_PATTERN.sub("", text, count=1)
+        out.append((lineno, text))
+        for word in block_events(text):
+            if word in _BLOCK_OPEN:
+                blocks.append(word)
+            elif blocks:
+                blocks.pop()
+    return out
 
 
 def function_spans(script: str) -> list[tuple[int, int, str]]:
@@ -400,7 +453,11 @@ def in_function(spans: list[tuple[int, int, str]], line: int) -> str | None:
 
 #: A logical line is still open after one of these: the newline that follows
 #: is not a command separator, it is whitespace before the next word.
-_OPEN = re.compile(r"(?:\|\||&&|&|\||;|\{)$")
+#: Not after a `case` clause's `;;`, `;&` or `;;&`, which end the clause
+#: rather than continue it -- joined, `x) grep -q ok f;;` swallowed the next
+#: clause's pattern line, and the pattern sat mid-line where nothing reads
+#: it (logbook#102).
+_OPEN = re.compile(r"(?:\|\||&&|(?<![;&])&|\||(?<!;);|\{)$")
 
 #: The same, for the keywords that can only be followed by a command list.
 #: Only consulted inside a brace group, because at the top level an `if ...;
@@ -834,7 +891,8 @@ def scan(script: str) -> list[Assertion]:
     it must not do is the thing it did before: read some of them, by accident,
     on whichever body lines happened to start with a matcher.
     """
-    lines = logical_lines(script)
+    written = logical_lines(script)
+    lines = clause_bodies(written)
     spans = function_spans(script)
     found: list[Assertion] = []
     #: How many compound commands are open at the start of each line, and
@@ -856,6 +914,8 @@ def scan(script: str) -> list[Assertion]:
             continue
         if in_function(spans, lineno):
             continue
+        # The clause's own `;;` is not part of the last command on it.
+        text = _TRAILING_TERMINATOR.sub("", text)
 
         polarity: str | None = None
         undecided: str | None = None
@@ -955,7 +1015,7 @@ def scan(script: str) -> list[Assertion]:
             found.append(
                 Assertion(
                     line=lineno,
-                    text=text,
+                    text=written[index][1],
                     program=words[0].split("/")[-1],
                     pattern=pattern,
                     polarity=this or "undecided",
@@ -979,8 +1039,8 @@ _BANG_INERT = (
 
 _BANG_NESTED = (
     "a command negated with `!` is exempt from `set -e`, so only its position "
-    "decides whether it fails the step, and inside a loop or a `case` that "
-    "depends on which iteration or branch runs last"
+    "decides whether it fails the step, and inside a loop, or after a `case` "
+    "clause's `;;&`, that depends on which iteration or clause runs last"
 )
 
 _LIST_INERT = (
@@ -990,8 +1050,8 @@ _LIST_INERT = (
 
 _LIST_NESTED = (
     "a matcher on the left of `&&` is exempt from `set -e`, so it reaches the step "
-    "only as the script's last status, and inside a loop or a `case` that "
-    "depends on which iteration or branch runs last"
+    "only as the script's last status, and inside a loop, or after a `case` "
+    "clause's `;;&`, that depends on which iteration or clause runs last"
 )
 
 
@@ -1017,7 +1077,7 @@ def _bang_position(
     complaint.
 
     "Last" inside an `if` is worked out by `_reaches_the_end`; inside a loop
-    or a `case` it declines rather than guess.
+    or after a `case` clause's `;;&` it declines rather than guess.
     """
     ends, following = _reaches_the_end(lines, index, depth, enclosing)
     if ends is None:
@@ -1035,7 +1095,7 @@ def _shown(command: str) -> str:
 #: What a part of a command list starts with, for `_reaches_the_end`.
 _CLOSES_IF = re.compile(r"^fi$")
 _ENDS_BRANCH = re.compile(r"^(?:else|elif)\b")
-_CANNOT_FOLLOW = re.compile(r"^(?:fi|done|esac|then|do|in)\b")
+_CANNOT_FOLLOW = re.compile(r"^(?:(?:fi|done|esac|then|do|in)\b|;)")
 
 
 def _reaches_the_end(
@@ -1060,14 +1120,28 @@ def _reaches_the_end(
       one level out;
     * running off the end of the script at the top level is *yes*.
 
+    A `case` is the same walk with its own three words, logbook#102:
+
+    * `;;` ends this clause and the `case` with it -- the other clauses are
+      the ones that did not run, so they are skipped to the `esac`, and the
+      command is the `case`'s status exactly as it would be the `if`'s;
+    * `;&` runs the next clause's body, so the first command in it follows --
+      and if that body is empty, the empty list's status of 0 does;
+    * `;;&` tests the next clause's patterns, and whether anything runs
+      after it depends on the value being matched -- `None`;
+    * `esac` straight after the command closes a last clause that had no
+      `;;`, which bash allows.
+
+    The patterns themselves are already gone: `scan` hands this the lines
+    `clause_bodies` made, so `y)` is not a command that follows.
+
     `depth` and `enclosing` describe the start of the line: how many blocks
     are open by `nesting_delta`'s count, and which keywords opened them.
-    Leaving a loop is `None` -- a loop's status is its last *iteration*'s --
-    and so is being anywhere in a `case`, whose `;;` the splitter drops, so
-    the next pattern would read as a command that follows. A disagreement
-    between the two counts means a brace group or subshell is open, and that
-    is `None` too. Before logbook#101 the `&&` rule asked none of this and
-    called a nested list `decorative`, which is wrong for one that is last.
+    Leaving a loop is `None` -- a loop's status is its last *iteration*'s.
+    A disagreement between the two counts means a brace group or subshell
+    is open, and that is `None` too. Before logbook#101 the `&&` rule asked
+    none of this and called a nested list `decorative`, which is wrong for
+    one that is last.
     """
     if depth != len(enclosing):
         return None, None
@@ -1077,6 +1151,7 @@ def _reaches_the_end(
         part for _, text in lines[index + 1 :] for part in raw_command_parts(text)
     ]
     skipping = 0
+    fell_through = False
     for part in stream:
         if skipping:
             skipping += nesting_delta(part)
@@ -1085,7 +1160,23 @@ def _reaches_the_end(
                 stack.pop()
             continue
         if stack and stack[-1] == "case":
-            return None, None
+            if part in (";;", ";;&") and fell_through:
+                # bash runs the empty body it fell into, and an empty list's
+                # status is 0: `x) grep -q ok f && echo x;&` then `y) ;;`
+                # passes whatever the file holds. Checked against bash 5.3.
+                return False, "an empty clause it falls through into"
+            if part == ";;":
+                skipping = 1
+                continue
+            if part == ";&":
+                fell_through = True
+                continue
+            if part == ";;&":
+                return None, None
+            if part == "esac":
+                stack.pop()
+                fell_through = False
+                continue
         if _CLOSES_IF.match(part) and stack and stack[-1] == "if":
             stack.pop()
             continue

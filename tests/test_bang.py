@@ -171,13 +171,13 @@ class TestInsideAnIf:
 
 
 class TestNested:
-    """Inside a loop or a `case`, "last" depends on the iteration or branch."""
+    """Inside a loop "last" depends on the iteration, and after `;;&` on the value."""
 
     @pytest.mark.parametrize(
         "script",
         [
             "for f in a b; do\n  ! grep -qE 'oops' \"$f\"\ndone",
-            "case x in\n  x)\n    ! grep -qE 'oops' out.txt\n    ;;\nesac",
+            "case x in\n  x)\n    ! grep -qE 'oops' out.txt\n    ;;&\n  *) echo y;;\nesac",
             "while true; do\n  if true; then\n    ! grep -qE 'oops' out.txt\n  fi\ndone",
         ],
     )
@@ -190,7 +190,7 @@ class TestNested:
         "script",
         [
             'for f in a b; do\n  grep -q ok "$f" && echo x\ndone',
-            "case x in\n  x)\n    grep -q ok f && echo x\n    ;;\n  y)\n    echo y\n    ;;\nesac",
+            "case x in\n  x) grep -q ok f && echo x;;&\n  *) echo y;;\nesac",
         ],
     )
     def test_a_list_is_declined_too(self, script):

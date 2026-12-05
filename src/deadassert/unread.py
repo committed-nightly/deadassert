@@ -207,7 +207,10 @@ def _commands(script: str) -> list[Unread]:
     """
     found: list[Unread] = []
     programs = DIFFERS + ("jq",)
-    for lineno, text in shell.logical_lines(script):
+    written = shell.logical_lines(script)
+    # A `case` clause's `pattern)` comes off first, as in `shell.scan`:
+    # `x) diff a b;;` is a `diff`, not a command called `x)` -- logbook#102.
+    for (lineno, text), (_, shown) in zip(shell.clause_bodies(written), written):
         if not any(name in text for name in programs):
             continue
         if shell.swallows(text):
@@ -223,9 +226,9 @@ def _commands(script: str) -> list[Unread]:
                 continue
             if words[0].split("/")[-1] == "jq":
                 if _jq_asserts(words):
-                    found.append(Unread(line=lineno, kind="jq -e", text=text))
+                    found.append(Unread(line=lineno, kind="jq -e", text=shown))
             else:
-                found.append(Unread(line=lineno, kind="diff", text=text))
+                found.append(Unread(line=lineno, kind="diff", text=shown))
     return found
 
 
