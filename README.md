@@ -231,10 +231,24 @@ stops being reported.
 
   is the step's verdict when the `if` is the last thing in the script, and
   `decorative` with anything after the `fi` — or after the line, inside the
-  branch. Inside a loop or a `case` it is declined and printed under
-  `not decided:`: a loop's status is its last iteration's, so only one of the
-  greps it runs decides the step, and that is not a claim worth making about
-  the line.
+  branch. A `case` is read the same way: a clause ending `;;` hands the
+  `case` its last command's status, `;&` runs straight into the next
+  clause's body (and an empty body there resets the status to 0), and
+  `esac` closes it.
+
+  ```sh
+  case "$mode" in
+    strict) grep -q ok out.txt && echo ok ;;
+    *)      echo skipped ;;
+  esac
+  ```
+
+  is the step's verdict when `mode` is `strict` and the `case` is last.
+  Inside a loop, or after a `;;&`, it is declined and printed under
+  `not decided:`. A loop's status is its last iteration's, so only one of
+  the greps it runs decides the step. `;;&` goes on to test the next
+  patterns, so whether anything runs after the line depends on the value.
+  Neither is a claim worth making about the line.
 - **`unwitnessed` is a smell, not a proof.** It says nothing in *these
   workflows* establishes the string can appear. The proof may well live in a
   unit test, where it is arguably better placed. What the finding is really

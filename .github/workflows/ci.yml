@@ -622,6 +622,67 @@ jobs:
           test "$first" -eq 0
           test "$second" -eq 1
 
+      # logbook#102: a matcher on its `case` pattern's line was not read at
+      # all, and `main` says "No assertions here" over all three of these.
+      # The first is the issue: a live grep. The second falls through with
+      # `;&` into a body that runs after it, so the list's status is thrown
+      # away. The third re-tests patterns with `;;&` and is declined. Then
+      # `bash -e` is asked about the first two.
+      - name: the shape logbook#102 was filed for
+        run: |
+          set -euo pipefail
+          mkdir -p cases/.github/workflows
+          printf '%s\n' \
+            "'on': push" \
+            "jobs:" \
+            "  j:" \
+            "    steps:" \
+            "      - run: |" \
+            "          case x in" \
+            "            x) grep -qE 'oops' out.txt;;" \
+            "          esac" \
+            "      - run: |" \
+            "          case x in" \
+            "            x) grep -qE 'oops' out.txt && echo x;&" \
+            "            y) echo y;;" \
+            "          esac" \
+            "      - run: |" \
+            "          case x in" \
+            "            x) grep -qE 'oops' out.txt && echo x;;&" \
+            "            *) echo y;;" \
+            "          esac" \
+            > cases/.github/workflows/ci.yml
+
+          set +e
+          deadassert cases --json > cases.json; status=$?
+          set -e
+          test "$status" -eq 1
+
+          python - <<'PY'
+          import json
+          d = json.load(open("cases.json"))
+          assert d["assertions"] == 2, d["assertions"]
+          found = [(f["kind"], f["line"]) for f in d["findings"]]
+          assert found == [("decorative", 11)], d["findings"]
+          assert "followed by `echo y`" in d["findings"][0]["detail"], d["findings"]
+          undecided = [u["where"] for u in d["undecided"]]
+          assert undecided == ["ci.yml:16"], d["undecided"]
+          PY
+
+          printf 'fine\n' > out.txt
+          set +e
+          bash -e -c "case x in
+            x) grep -qE 'oops' out.txt;;
+          esac" > /dev/null; first=$?
+          bash -e -c "case x in
+            x) grep -qE 'oops' out.txt && echo x;&
+            y) echo y;;
+          esac" > /dev/null; second=$?
+          set -e
+          echo "first=$first second=$second"
+          test "$first" -eq 1
+          test "$second" -eq 0
+
       # The assertion above is only worth anything if it can go red. Break
       # one assertion in a copy of this file and check that it does.
       - name: a broken assertion in this file is caught
