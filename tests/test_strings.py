@@ -147,8 +147,8 @@ class TestAnnounced:
 
 class TestNotAnnounced:
     def test_a_string_nothing_runs(self):
-        # deadassert's own CI writes its fixtures this way; there are 33 of
-        # them and none is an assertion of the script that writes them.
+        # deadassert's own CI writes its fixtures this way, 31 lines of them,
+        # and none is an assertion of the script that writes them.
         assert unread_at("printf '%s\\n' \"grep -q 'ok' out.txt\" > ci.yml") == []
 
     def test_a_matcher_that_is_not_in_command_position(self):

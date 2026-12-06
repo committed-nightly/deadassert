@@ -305,9 +305,9 @@ def _in_strings(script: str) -> list[Unread]:
 
     Only a string a shell is told to run -- the argument of `sh -c`, `bash
     -ec` and the like, or of `eval` -- and only a matcher at the start of a
-    command inside it. Anything else in quotes is data: deadassert's own CI
-    writes 33 of its fixtures with `printf '%s\\n' "grep -q ..."`, and
-    announcing each one as an assertion would bury the two that are.
+    command inside it. Anything else in quotes is data. Without this filter,
+    deadassert's own CI gave 38 lines: 31 of `printf '%s\\n' "grep -q ..."`
+    fixture text and a `sed` expression, burying the 6 a shell runs.
     Producing flags and `$(...)` are left out for the same reasons
     `_in_functions` leaves them out.
     """
