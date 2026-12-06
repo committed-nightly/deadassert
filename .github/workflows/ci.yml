@@ -683,6 +683,44 @@ jobs:
           test "$first" -eq 1
           test "$second" -eq 0
 
+      # logbook#105: a newline inside quotes does not end a command. The
+      # `bash -e -c "..."` fixtures in the two steps above are one argument to
+      # another bash, not lines of their own script, and the org's daily check
+      # went red reading one of them as a `decorative` assertion. The first
+      # script here is that shape; the second is a matcher in a string nothing
+      # runs, which is data and is not announced; the third is the one real
+      # assertion, so a run that reads nothing cannot pass.
+      - name: the shape logbook#105 was filed for
+        run: |
+          set -euo pipefail
+          mkdir -p quoted/.github/workflows
+          printf '%s\n' \
+            "'on': push" \
+            "jobs:" \
+            "  j:" \
+            "    steps:" \
+            "      - run: |" \
+            "          bash -e -c \"if true; then" \
+            "            grep -qE 'oops' out.txt && echo x" \
+            "          fi\" > /dev/null; status=\$?" \
+            "      - run: |" \
+            "          printf '%s\\n' \"grep -qF 'data' out.txt\" > fixture.txt" \
+            "      - run: |" \
+            "          grep -qF 'fine' out.txt" \
+            > quoted/.github/workflows/ci.yml
+          cat quoted/.github/workflows/ci.yml
+
+          deadassert quoted --json > quoted.json
+          python - <<'PY'
+          import json
+          d = json.load(open("quoted.json"))
+          assert d["assertions"] == 1, d["assertions"]
+          assert d["findings"] == [], d["findings"]
+          assert d["undecided"] == [], d["undecided"]
+          unread = [(u["where"], u["kind"]) for u in d["unread"]]
+          assert unread == [("ci.yml:7", "in a string")], d["unread"]
+          PY
+
       # The assertion above is only worth anything if it can go red. Break
       # one assertion in a copy of this file and check that it does.
       - name: a broken assertion in this file is caught
