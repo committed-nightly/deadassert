@@ -36,13 +36,16 @@ actually use:
   that takes the advice ends up with a tool that reads almost none of its
   assertions and does not currently admit it.
 * `jq -e` -- the one jq invocation whose exit status is a verdict.
-* `in function` -- a matcher inside a shell function body. The one shape
-  here that `deadassert` could read and declines to: whether the body's
+* `in function` -- a matcher inside a shell function body. One of two
+  shapes here that `deadassert` could read and declines to: whether the body's
   verdict reaches the step depends on where the function is called, which
   `shell.scan` does not work out (logbook#66). It used to be silent about
   them, which is worse than either answer -- a repository whose guards all
   live in functions reported `Every assertion here fails when the thing it
   names stops being true.` over a file it had not read.
+* `in a string` -- a matcher in a string a shell is told to run, `bash -c
+  "..."` or `eval '...'`. The other one it declines: the string is one
+  argument to another shell, not a line of this script (logbook#105).
 
 `test "$s" -eq 0` and `[ -f x ]` are deliberately **not** counted, per the
 caveat on `logbook#69`. They are the most common assertion in the org and
@@ -92,13 +95,22 @@ _KEYWORD = re.compile(r"^\s*(?:if|elif|while|until|then|else|do|done|fi|!|\{|\()
 _OPERATORS = ("||", "&&", ";;", ";", "|", "&")
 
 
+#: What sits in front of a string whose text a shell runs: `bash -c`, `sh
+#: -ec`, `eval`. `$'` strings start one character late, hence the optional
+#: `$` at the end.
+_RUN_AS_SHELL = re.compile(
+    r"(?:^|[\s;&|(/])(?:(?:ba|da|z|k|mk)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c[A-Za-z]*|eval)"
+    r"\s+\$?$"
+)
+
+
 @dataclass
 class Unread:
     """One assertion-shaped construct this tool did not read."""
 
     #: 1-based, within the script.
     line: int
-    #: One of `assert`, `diff`, `jq -e`, `in function`.
+    #: One of `assert`, `diff`, `jq -e`, `in function`, `in a string`.
     kind: str
     #: The line it was found in, stripped, as one line.
     text: str
@@ -279,12 +291,67 @@ def _in_functions(script: str) -> list[Unread]:
     return found
 
 
+def _in_strings(script: str) -> list[Unread]:
+    """Matchers in command position inside a quoted string -- logbook#105.
+
+    A string is an argument. Whether its text is ever run as shell depends
+    on what receives it -- `bash -c` runs it, `echo` prints it, `ssh` runs it
+    somewhere else -- and nothing in this script says which, so this declines
+    to read it, the same way `_in_functions` declines a body it cannot place.
+    Announcing it is the part that matters: before, a matcher in a
+    `bash -c "..."` body that spanned lines was read as a command of the
+    script it was quoted in, and reported as a finding or as `not decided`,
+    neither of which is what the line is.
+
+    Only a string a shell is told to run -- the argument of `sh -c`, `bash
+    -ec` and the like, or of `eval` -- and only a matcher at the start of a
+    command inside it. Anything else in quotes is data. Without this filter,
+    deadassert's own CI gave 38 lines: 31 of `printf '%s\\n' "grep -q ..."`
+    fixture text and a `sed` expression, burying the 6 a shell runs.
+    Producing flags and `$(...)` are left out for the same reasons
+    `_in_functions` leaves them out.
+    """
+    quoted = shell.strings(script)
+    if quoted is None:
+        return []
+    lines = script.split("\n")
+    found: list[Unread] = []
+    for first, last in quoted.spans:
+        before = script[script.rfind("\n", 0, first) + 1 : first]
+        if not _RUN_AS_SHELL.search(before):
+            continue
+        body = script[first + 1 : last]
+        if not any(name in body for name in shell.MATCHERS):
+            continue
+        # The string is a script, so it is read as one: its own logical
+        # lines, `case` patterns off the front -- the `bash -c "case x in`
+        # fixtures in deadassert's own CI put the matcher behind `x)`.
+        base = script.count("\n", 0, first + 1)
+        for lineno, text in shell.clause_bodies(shell.logical_lines(body)):
+            for offset, segment in _simple_commands(text):
+                command = shell.command_head(segment, shell.MATCHERS)
+                if command is None:
+                    continue
+                words = shell.split(command[0])
+                if words is None:
+                    continue
+                if shell.in_substitution(text, offset):
+                    continue
+                if shell.parse_matcher(words)[4]:
+                    continue
+                number = base + lineno
+                found.append(
+                    Unread(line=number, kind="in a string", text=lines[number - 1].strip())
+                )
+    return found
+
+
 def scan(script: str) -> list[Unread]:
     """Every assertion-shaped construct in `script` that `shell.scan` ignores.
 
     Sorted by line, so the report reads in file order.
     """
     return sorted(
-        _asserts(script) + _commands(script) + _in_functions(script),
+        _asserts(script) + _commands(script) + _in_functions(script) + _in_strings(script),
         key=lambda item: item.line,
     )

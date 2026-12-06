@@ -176,6 +176,14 @@ stops being reported.
   function asserts nothing at all. That is not worked out here, so the body
   is declined rather than half-read, and every matcher in one is printed
   under `not read:`.
+- **A matcher inside a quoted string is not read.** A newline inside quotes
+  does not end a command, so the body of a `bash -c "…"` that spans lines is
+  one argument, not lines of the script it is written in. Whether a string
+  is ever run as shell depends on what receives it, so it is not judged.
+  When a shell is told to run it — `sh -c`, `bash -ec`, `eval` — every
+  matcher in it is printed under `not read:` as `in a string`. Anywhere else
+  it is data, and `printf '%s\n' "grep -q ok out.txt" > fixture` is not an
+  assertion.
 - **Control flow that is not a verdict is declined, not guessed.** A matcher
   in a `while`/`until` condition is a poll, not an assertion — the loop ends,
   the step carries on. A condition whose branch *also* asserts is one side of
@@ -287,14 +295,17 @@ not read:
   ...
 ```
 
-Four shapes. Three were picked by counting what the workflow files in this
+Five shapes. Three were picked by counting what the workflow files in this
 organisation actually use: a language's own `assert` (nearly always Python,
-via `-c` or a heredoc), `diff` and `cmp`, and `jq -e`. The fourth is
-`in function`, and it is the only one here that is a `grep` — a matcher in a
-function body, which this tool could read and declines to, for the reason in
-the caveat above. It was silent about those until it wasn't: two identical
-guards in one file, one at the top level and one in a function, and only the
-first was ever reported.
+via `-c` or a heredoc), `diff` and `cmp`, and `jq -e`. The other two are
+`grep`s this tool could read and declines to, for the reasons in the caveats
+above. `in function` is a matcher in a function body. It was silent about
+those until it wasn't: two identical guards in one file, one at the top level
+and one in a function, and only the first was ever reported. `in a string` is
+a matcher in a string a shell is told to run. Before, a `bash -c "…"` body
+broken over lines was read as this script's own lines, and the same quoted
+grep was a `decorative` finding under one version and `not decided:` under
+the next (logbook#105).
 
 **This decides nothing.** It does not judge whether a `diff` can fail; it
 reports that one is there and was not read. The same move the tool already

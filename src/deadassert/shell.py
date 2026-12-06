@@ -466,6 +466,145 @@ _OPEN = re.compile(r"(?:\|\||&&|(?<![;&])&|\||(?<!;);|\{)$")
 _OPEN_KEYWORD = re.compile(r"(?:\bthen|\bdo|\belse|\bin)$")
 
 
+#: A heredoc's opening operator and its delimiter word, quoted or not.
+#: `<<<` is a here-string and opens nothing, hence the lookarounds.
+_HEREDOC = re.compile(r"(?<!<)<<(-?)(?!<)\s*(['\"]?)([A-Za-z_][\w.-]*)\2")
+
+
+@dataclass(frozen=True)
+class Strings:
+    """Where a script's quoted strings are, for the parts that span lines.
+
+    `opens[i]` is the quote physical line `i + 1` starts inside -- `'`, `"`
+    or `$'` -- or `""` if it starts in live shell. `spans` are the outermost
+    quoted strings, as the offsets of their opening and closing quote, in
+    the order they appear.
+    """
+
+    opens: list[str]
+    spans: list[tuple[int, int]]
+
+
+def strings(script: str) -> Strings | None:
+    """Track quoting across the whole script, the way bash does.
+
+    The other scanners in this module start every physical line outside
+    quotes, which is right for every line that is not inside a string and
+    wrong for the ones that are -- logbook#105. In
+
+        bash -e -c "if true; then
+          grep -qE 'oops' out.txt && echo x
+        fi" > /dev/null; first=$?
+
+    the middle line is part of one argument to `bash`. It is not a command of
+    this script, and reading it as one gave a `decorative` on deadassert's
+    own CI fixture under one version and a `not decided` under the next.
+
+    Heredoc bodies are stepped over without being tracked: they are not
+    shell, an apostrophe in one is common, and a quote that a heredoc left
+    open would swallow every live line after it. `None` when the quotes do
+    not close by the end of the script, for the same reason `logical_lines`
+    gives up on braces that do not balance: the conservative direction is
+    to read line by line, as before.
+    """
+    opens: list[str] = []
+    spans: list[tuple[int, int]] = []
+    #: Open contexts, innermost last: a quote, `$'` for an ANSI-C string,
+    #: `(` for `$(`, or a backtick.
+    stack: list[str] = []
+    start = 0
+    offset = 0
+    pending: list[tuple[str, bool]] = []
+    heredoc: tuple[str, bool] | None = None
+
+    for raw in script.split("\n"):
+        top = stack[-1] if stack else ""
+        opens.append(top if top in ("'", '"', "$'") else "")
+        if heredoc is not None:
+            word, strip = heredoc
+            if (raw.lstrip("\t") if strip else raw) == word:
+                heredoc = pending.pop(0) if pending else None
+            offset += len(raw) + 1
+            continue
+
+        index = 0
+        while index < len(raw):
+            ch = raw[index]
+            top = stack[-1] if stack else ""
+            if top == "'":
+                if ch == "'":
+                    stack.pop()
+                    if not stack:
+                        spans.append((start, offset + index))
+                index += 1
+                continue
+            if top in ('"', "$'"):
+                if ch == "\\":
+                    index += 2
+                    continue
+                if (ch == '"' and top == '"') or (ch == "'" and top == "$'"):
+                    stack.pop()
+                    if not stack:
+                        spans.append((start, offset + index))
+                    index += 1
+                    continue
+                if top == '"' and raw.startswith("$(", index):
+                    stack.append("(")
+                    index += 2
+                    continue
+                if top == '"' and ch == "`":
+                    stack.append("`")
+                index += 1
+                continue
+
+            # Live shell: the top level, or inside `$(...)` or backticks.
+            if ch == "\\":
+                index += 2
+                continue
+            if ch == "#" and (index == 0 or raw[index - 1] in " \t;&|("):
+                break
+            if ch in "'\"" or raw.startswith("$'", index):
+                if not stack:
+                    start = offset + index + (1 if ch == "$" else 0)
+                if ch == "$":
+                    stack.append("$'")
+                    index += 2
+                else:
+                    stack.append(ch)
+                    index += 1
+                continue
+            if ch == "`":
+                if top == "`":
+                    stack.pop()
+                else:
+                    stack.append("`")
+                index += 1
+                continue
+            if raw.startswith("$(", index):
+                stack.append("(")
+                index += 2
+                continue
+            if ch == "(" and top == "(":
+                stack.append("(")
+            elif ch == ")" and top == "(":
+                stack.pop()
+            elif ch == "<":
+                match = _HEREDOC.match(raw, index)
+                if match:
+                    pending.append((match.group(3), match.group(1) == "-"))
+                    index = match.end()
+                    continue
+            index += 1
+
+        if pending and not stack:
+            heredoc = pending.pop(0)
+        offset += len(raw) + 1
+
+    if stack:
+        return None
+    return Strings(opens=opens, spans=spans)
+
+
 def logical_lines(script: str) -> list[tuple[int, str]]:
     """The script as logical lines, each with the 1-based line it starts on.
 
@@ -493,8 +632,21 @@ def logical_lines(script: str) -> list[tuple[int, str]]:
     line after it.
     """
     lines = script.split("\n")
-    bodies = [_strip_comment(raw).rstrip() for raw in lines]
-    groups = sum(group_delta(body) for body in bodies) == 0
+    quoted = strings(script)
+    opens = quoted.opens if quoted else [""] * len(lines)
+    # A line that starts inside a string is handed to the per-line scanners
+    # with its opening quote in front, so a `#` or a `{` in the string is
+    # read as the text it is. The quote comes off again before joining.
+    bodies: list[str] = []
+    deltas: list[int] = []
+    for raw, inside in zip(lines, opens):
+        quote = "'" if inside == "$'" else inside
+        body = _strip_comment(quote + raw)[len(quote) :].rstrip()
+        bodies.append(body)
+        deltas.append(group_delta(quote + body))
+    #: Whether physical line `n` (0-based) ends inside a string.
+    unclosed = opens[1:] + [""]
+    groups = sum(deltas) == 0
 
     out: list[tuple[int, str]] = []
     buffer = ""
@@ -510,14 +662,19 @@ def logical_lines(script: str) -> list[tuple[int, str]]:
         if body.endswith("\\"):
             buffer += body[:-1].strip() + " "
             if groups:
-                depth += group_delta(body[:-1])
+                depth += deltas[number - 1]
             continue
         if separate and stripped:
             buffer += "; "
         separate = False
         buffer += stripped
         if groups:
-            depth += group_delta(body)
+            depth += deltas[number - 1]
+        # A newline inside quotes is part of the string, not the end of a
+        # command -- logbook#105.
+        if unclosed[number - 1]:
+            buffer += " "
+            continue
         if _OPEN.search(buffer) or (depth > 0 and _OPEN_KEYWORD.search(buffer)):
             buffer += " "
             continue
