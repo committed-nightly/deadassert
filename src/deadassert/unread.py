@@ -46,6 +46,10 @@ actually use:
 * `in a string` -- a matcher in a string a shell is told to run, `bash -c
   "..."` or `eval '...'`. The other one it declines: the string is one
   argument to another shell, not a line of this script (logbook#105).
+* `in a compound` -- a matcher in a compound command written on one line,
+  `case x in x) grep -q ok f;; esac` or `{ grep -q ok f; }`. Not declined
+  on principle like the two above: `shell.scan` reads a line from its first
+  command and never reached it, and said nothing (logbook#104).
 
 `test "$s" -eq 0` and `[ -f x ]` are deliberately **not** counted, per the
 caveat on `logbook#69`. They are the most common assertion in the org and
@@ -91,8 +95,14 @@ _COMMENT = ("#", "//")
 #: module read `logbook#69`'s sibling shape as absent.
 _KEYWORD = re.compile(r"^\s*(?:if|elif|while|until|then|else|do|done|fi|!|\{|\()\s+")
 
-#: Operators that end one simple command and begin the next.
-_OPERATORS = ("||", "&&", ";;", ";", "|", "&")
+#: Operators that end one simple command and begin the next. A `case`
+#: clause's terminators come first, longest first, so `;;&` is one operator
+#: and is known to end a clause rather than read as `;;` and then `&`.
+_OPERATORS = shell.CLAUSE_TERMINATORS + ("||", "&&", ";", "|", "&")
+
+#: `case WORD in` on the front of a command: what is after it is a clause's
+#: pattern, not a command -- logbook#104.
+_CASE_HEAD = re.compile(rf"^case\s+{shell._PATTERN_WORD}\s+in\b\s*")
 
 
 #: What sits in front of a string whose text a shell runs: `bash -c`, `sh
@@ -110,7 +120,8 @@ class Unread:
 
     #: 1-based, within the script.
     line: int
-    #: One of `assert`, `diff`, `jq -e`, `in function`, `in a string`.
+    #: One of `assert`, `diff`, `jq -e`, `in function`, `in a string`,
+    #: `in a compound`.
     kind: str
     #: The line it was found in, stripped, as one line.
     text: str
@@ -163,21 +174,49 @@ def _simple_commands(text: str) -> list[tuple[int, str]]:
     operator and then steps over any shell keyword in front of the command.
     """
     out: list[tuple[int, str]] = []
-    begin = 0
-    quote = None
-    index = 0
+    #: Whether the next command to start is a `case` clause, so `x)` in
+    #: front of it is a pattern. True after `case WORD in` and after a
+    #: clause's own `;;`, `;&` or `;;&`, and kept across the empty commands
+    #: that `logical_lines`' `; ` joins leave between them -- logbook#104.
+    clause = False
+
+    def head(start: int) -> int:
+        """Where the command starting at `start` really starts.
+
+        Steps over keywords, a `case WORD in` and, after one, a clause's
+        pattern. The pattern is stepped over here, before the operator
+        scan, because `a|x)` holds a `|` that is not a pipe.
+        """
+        nonlocal clause
+        while True:
+            chunk = text[start:]
+            match = _KEYWORD.match(chunk)
+            if match:
+                start += match.end()
+                continue
+            stripped = chunk.lstrip()
+            lead = len(chunk) - len(stripped)
+            match = _CASE_HEAD.match(stripped)
+            if match:
+                start += lead + match.end()
+                clause = True
+                continue
+            match = shell.CLAUSE_PATTERN.match(stripped) if clause else None
+            if match:
+                start += lead + match.end()
+                clause = False
+                continue
+            return start
 
     def emit(start: int, end: int) -> None:
+        nonlocal clause
         chunk = text[start:end]
-        while True:
-            match = _KEYWORD.match(chunk)
-            if not match:
-                break
-            start += match.end()
-            chunk = text[start:end]
         if chunk.strip():
             out.append((start, chunk))
+            clause = False
 
+    begin = index = head(0)
+    quote = None
     while index < len(text):
         ch = text[index]
         if quote:
@@ -192,8 +231,9 @@ def _simple_commands(text: str) -> list[tuple[int, str]]:
         for operator in _OPERATORS:
             if text.startswith(operator, index):
                 emit(begin, index)
-                index += len(operator)
-                begin = index
+                if operator in shell.CLAUSE_TERMINATORS:
+                    clause = True
+                begin = index = head(index + len(operator))
                 break
         else:
             index += 1
@@ -346,12 +386,94 @@ def _in_strings(script: str) -> list[Unread]:
     return found
 
 
+#: `|| true` or `|| :` straight after a command: its failure is thrown away.
+_SWALLOWED_AFTER = re.compile(r"^\s*\|\|\s*(?:true\b|:\s*(?:;|$))")
+
+
+def _in_compounds(script: str) -> list[Unread]:
+    """Matchers `shell.scan` never reaches -- logbook#104.
+
+    `shell.scan` reads a logical line from its first command, and a compound
+    command it reads by walking the lines its body is written on. A body
+    written on the *same* line as its opener has no lines of its own, so a
+    matcher in it is not at the start of anything:
+
+        case x in x) grep -q ok f;; esac
+        { grep -q ok f; }
+        if true; then grep -q ok f; fi
+
+    Each of those fails the step under `bash -e` when `ok` is missing, and
+    each used to come back `No assertions here`, exit 0. A `{ ... }` group
+    written over several lines is the same shape, because `logical_lines`
+    joins it into one (logbook#73).
+
+    Reading them would mean taking the line apart into the lines it would
+    have been, which is the analysis logbook#90 is still open for. This
+    finds them and says so. The test is deliberately narrow, so it cannot
+    disagree with `shell.scan` about anything `shell.scan` did read: only a
+    logical line on which `shell.scan` read nothing at all, and only a
+    matcher that `shell.scan` would itself have counted had it been at the
+    start of the line -- not producing (`-c`, `-o`, `-l`), not feeding a
+    variable, not thrown away by `|| true`, and when it is not `-q`, not
+    feeding a pipe or a file. A function body is left to `_in_functions`.
+    """
+    written = shell.logical_lines(script)
+    read = {item.line for item in shell.scan(script)}
+    spans = shell.function_spans(script)
+    physical = script.split("\n")
+    found: list[Unread] = []
+    for (lineno, text), (_, shown) in zip(shell.clause_bodies(written), written):
+        if lineno in read or shell.in_function(spans, lineno):
+            continue
+        if not any(name in text for name in shell.MATCHERS):
+            continue
+        for offset, segment in _simple_commands(text):
+            command = shell.command_head(segment, shell.MATCHERS)
+            if command is None:
+                continue
+            words = shell.split(command[0])
+            if words is None:
+                continue
+            if shell.in_substitution(text, offset):
+                continue
+            _, _, _, quiet, producing = shell.parse_matcher(words)
+            if producing:
+                continue
+            rest = text[offset + len(segment) :]
+            if _SWALLOWED_AFTER.match(rest):
+                continue
+            onward = rest.startswith("|") and not rest.startswith("||")
+            if not quiet and (onward or shell._redirects_stdout(segment)):
+                continue
+            found.append(_physical(physical, lineno, command[0], shown))
+    return found
+
+
+def _physical(lines: list[str], start: int, command: str, shown: str) -> Unread:
+    """An `in a compound` entry on the physical line `command` is written on.
+
+    A brace group over five lines is one logical line, and a reader sent to
+    its `{` to look for a grep three lines down will not thank us -- the
+    same reason `_in_functions` reports physical lines. Falls back to the
+    logical line when the command is not found whole on one physical line,
+    as with a backslash continuation.
+    """
+    for number in range(start, len(lines) + 1):
+        if command in lines[number - 1] and not lines[number - 1].lstrip().startswith("#"):
+            return Unread(line=number, kind="in a compound", text=lines[number - 1].strip())
+    return Unread(line=start, kind="in a compound", text=shown)
+
+
 def scan(script: str) -> list[Unread]:
     """Every assertion-shaped construct in `script` that `shell.scan` ignores.
 
     Sorted by line, so the report reads in file order.
     """
     return sorted(
-        _asserts(script) + _commands(script) + _in_functions(script) + _in_strings(script),
+        _asserts(script)
+        + _commands(script)
+        + _in_functions(script)
+        + _in_strings(script)
+        + _in_compounds(script),
         key=lambda item: item.line,
     )
