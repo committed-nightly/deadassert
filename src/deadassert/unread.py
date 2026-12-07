@@ -46,6 +46,10 @@ actually use:
 * `in a string` -- a matcher in a string a shell is told to run, `bash -c
   "..."` or `eval '...'`. The other one it declines: the string is one
   argument to another shell, not a line of this script (logbook#105).
+* `in a compound` -- a matcher in a compound command written on one line,
+  `case x in x) grep -q ok f;; esac` or `{ grep -q ok f; }`. Not declined
+  on principle like the two above: `shell.scan` reads a line from its first
+  command and never reached it, and said nothing (logbook#104).
 
 `test "$s" -eq 0` and `[ -f x ]` are deliberately **not** counted, per the
 caveat on `logbook#69`. They are the most common assertion in the org and
