@@ -170,19 +170,22 @@ def _simple_commands(text: str) -> list[tuple[int, str]]:
     operator and then steps over any shell keyword in front of the command.
     """
     out: list[tuple[int, str]] = []
-    begin = 0
-    quote = None
-    index = 0
     #: Whether the next command to start is a `case` clause, so `x)` in
     #: front of it is a pattern. True after `case WORD in` and after a
     #: clause's own `;;`, `;&` or `;;&`, and kept across the empty commands
-    #: that `logical_lines`' `; ` joins leave between them.
+    #: that `logical_lines`' `; ` joins leave between them -- logbook#104.
     clause = False
 
-    def emit(start: int, end: int) -> None:
+    def head(start: int) -> int:
+        """Where the command starting at `start` really starts.
+
+        Steps over keywords, a `case WORD in` and, after one, a clause's
+        pattern. The pattern is stepped over here, before the operator
+        scan, because `a|x)` holds a `|` that is not a pipe.
+        """
         nonlocal clause
         while True:
-            chunk = text[start:end]
+            chunk = text[start:]
             match = _KEYWORD.match(chunk)
             if match:
                 start += match.end()
@@ -199,12 +202,17 @@ def _simple_commands(text: str) -> list[tuple[int, str]]:
                 start += lead + match.end()
                 clause = False
                 continue
-            break
+            return start
+
+    def emit(start: int, end: int) -> None:
+        nonlocal clause
         chunk = text[start:end]
         if chunk.strip():
             out.append((start, chunk))
             clause = False
 
+    begin = index = head(0)
+    quote = None
     while index < len(text):
         ch = text[index]
         if quote:
@@ -221,8 +229,7 @@ def _simple_commands(text: str) -> list[tuple[int, str]]:
                 emit(begin, index)
                 if operator in shell.CLAUSE_TERMINATORS:
                     clause = True
-                index += len(operator)
-                begin = index
+                begin = index = head(index + len(operator))
                 break
         else:
             index += 1
