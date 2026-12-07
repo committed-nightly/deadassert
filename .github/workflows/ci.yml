@@ -721,6 +721,57 @@ jobs:
           assert unread == [("ci.yml:7", "in a string")], d["unread"]
           PY
 
+      # logbook#104: a matcher in a compound written on one line was read by
+      # nothing -- `No assertions here`, exit 0, over a grep that fails the
+      # step. It is still not read, and is announced as `in a compound`: the
+      # issue's two shapes, the brace group that hid them, and a pattern with
+      # a `|` in it, which split there and hid the grep again. A diff in a
+      # one-line case is the issue's last paragraph. The last script is the
+      # one real assertion, so a run that reads nothing cannot pass.
+      - name: the shapes logbook#104 was filed for
+        run: |
+          set -euo pipefail
+          mkdir -p compound/.github/workflows
+          printf '%s\n' \
+            "'on': push" \
+            "jobs:" \
+            "  j:" \
+            "    steps:" \
+            "      - run: |" \
+            "          case x in x) grep -q ok f;; esac" \
+            "      - run: |" \
+            "          {" \
+            "            case x in" \
+            "              x) grep -q ok f;;" \
+            "            esac" \
+            "          }" \
+            "      - run: |" \
+            "          { grep -q ok f; }" \
+            "      - run: |" \
+            "          case x in a|x) grep -q ok f;; esac" \
+            "      - run: |" \
+            "          case x in x) diff a b;; esac" \
+            "      - run: |" \
+            "          grep -qF 'fine' out.txt" \
+            > compound/.github/workflows/ci.yml
+          cat compound/.github/workflows/ci.yml
+
+          deadassert compound --json > compound.json
+          python - <<'PY'
+          import json
+          d = json.load(open("compound.json"))
+          assert d["assertions"] == 1, d["assertions"]
+          assert d["findings"] == [], d["findings"]
+          unread = [(u["where"], u["kind"]) for u in d["unread"]]
+          assert unread == [
+              ("ci.yml:6", "in a compound"),
+              ("ci.yml:10", "in a compound"),
+              ("ci.yml:14", "in a compound"),
+              ("ci.yml:16", "in a compound"),
+              ("ci.yml:18", "diff"),
+          ], d["unread"]
+          PY
+
       # The assertion above is only worth anything if it can go red. Break
       # one assertion in a copy of this file and check that it does.
       - name: a broken assertion in this file is caught
