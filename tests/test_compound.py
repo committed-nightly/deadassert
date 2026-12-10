@@ -1,10 +1,12 @@
-"""logbook#104: a matcher inside a compound written on one line is announced.
+"""logbook#104 and logbook#107: a matcher inside a compound written on one line.
 
 `shell.scan` reads a logical line from its first command. A compound whose
 body sits on the same line as its opener -- a one-line `case`, a `{ ... }`
 group, a one-line `if` -- leaves the matcher in the middle of a line, and it
 was read by nothing: `No assertions here`, exit 0, over a grep that fails the
-step. It is not read now either. It is listed under `not read:`.
+step. logbook#104 listed it under `not read:`. logbook#107 reads it: every
+shape here is now an assertion, and nothing is left to announce. What
+`shell.unfold` still declines is in `test_unfold.py::TestStillAnnounced`.
 """
 
 from __future__ import annotations
@@ -44,29 +46,29 @@ SHAPES = [
 
 class TestTheIssue:
     @pytest.mark.parametrize("script", SHAPES)
-    def test_scan_reads_nothing_and_says_so(self, script):
-        # If shell.scan learns to read one of these, this test should be the
-        # one that notices: the entry under `not read:` must then go.
-        assert shell.scan(script) == []
-        assert [kind for _, kind in unread_at(script)] == ["in a compound"]
+    def test_scan_reads_it_and_nothing_is_announced(self, script):
+        # Each was pinned `== []` under logbook#104, so that whichever change
+        # taught `shell.scan` to read them would notice. This is that change.
+        assert [a.polarity for a in shell.scan(script)] == ["needs-match"]
+        assert unread_at(script) == []
 
     def test_the_line_is_the_matchers_own(self):
         # A brace group is one logical line; the reader wants the grep's line.
-        [found] = unread.scan("{\n  case x in\n    x) grep -q ok f;;\n  esac\n}")
+        [found] = shell.scan("{\n  case x in\n    x) grep -q ok f;;\n  esac\n}")
         assert (found.line, found.text) == (3, "x) grep -q ok f;;")
 
     def test_a_one_line_shape_keeps_its_whole_line(self):
-        [found] = unread.scan("echo a\ncase x in x) grep -q ok f;; esac")
+        [found] = shell.scan("echo a\ncase x in x) grep -q ok f;; esac")
         assert (found.line, found.text) == (2, "case x in x) grep -q ok f;; esac")
 
     def test_a_comment_mentioning_the_command_is_not_the_line(self):
         script = "{\n  # grep -q ok f is the check\n  grep -q ok f\n}"
-        assert unread_at(script) == [(3, "in a compound")]
+        assert [a.line for a in shell.scan(script)] == [3]
 
     def test_two_matchers_are_two(self):
-        assert unread_at("{ grep -q a f; grep -q b f; }") == [
-            (1, "in a compound"),
-            (1, "in a compound"),
+        assert [(a.line, a.pattern) for a in shell.scan("{ grep -q a f; grep -q b f; }")] == [
+            (1, "a"),
+            (1, "b"),
         ]
 
 
