@@ -445,7 +445,12 @@ def _in_compounds(script: str) -> list[Unread]:
             onward = rest.startswith("|") and not rest.startswith("||")
             if not quiet and (onward or shell._redirects_stdout(segment)):
                 continue
-            found.append(_physical(physical, lineno, command[0], shown))
+            item = _physical(physical, lineno, command[0], shown)
+            # `shell.scan` reports a matcher in a multi-line `{ ... }` on
+            # its own line, not the group's first -- logbook#107.
+            if item.line in read:
+                continue
+            found.append(item)
     return found
 
 
