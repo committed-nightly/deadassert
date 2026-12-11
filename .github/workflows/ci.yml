@@ -493,8 +493,10 @@ jobs:
           # Line 17 is logbook#81, and it is read rather than declined: its
           # `else` holds a matcher and then an unconditional `exit`, so the
           # condition is the whole verdict. Not in `undecided` above, and
-          # counted here.
-          assert d["assertions"] == 4, d["assertions"]
+          # counted here. The other three are the branch matchers on lines
+          # 15, 17 and 19: since logbook#107 a one-line `if` is read as its
+          # written-out spelling is, so each counts the way line 7's does.
+          assert d["assertions"] == 7, d["assertions"]
 
           # Line 10 is the control the whole step rests on: a `then` branch
           # that asserts *and* exits is still `needs-no-match`, which is the
@@ -723,12 +725,15 @@ jobs:
 
       # logbook#104: a matcher in a compound written on one line was read by
       # nothing -- `No assertions here`, exit 0, over a grep that fails the
-      # step. It is still not read, and is announced as `in a compound`: the
-      # issue's two shapes, the brace group that hid them, and a pattern with
-      # a `|` in it, which split there and hid the grep again. A diff in a
-      # one-line case is the issue's last paragraph. The last script is the
-      # one real assertion, so a run that reads nothing cannot pass.
-      - name: the shapes logbook#104 was filed for
+      # step. logbook#107: now it is read. The issue's two shapes, the brace
+      # group that hid them, and a pattern with a `|` in it, which split
+      # there and hid the grep again, are four assertions. A diff in a
+      # one-line case is still only announced. So is a group whose status
+      # goes to an `||`, which `unfold` declines rather than take apart. The
+      # one-line `if` with `echo after` is the proof that the walk ran
+      # rather than a count: it has to come back `decorative`, as it does
+      # written out.
+      - name: the shapes logbook#104 and logbook#107 were filed for
         run: |
           set -euo pipefail
           mkdir -p compound/.github/workflows
@@ -753,22 +758,30 @@ jobs:
             "          case x in x) diff a b;; esac" \
             "      - run: |" \
             "          grep -qF 'fine' out.txt" \
+            "      - run: |" \
+            "          { grep -q ok f; } || exit 1" \
+            "      - run: |" \
+            "          if true; then ! grep -q ok f; echo after; fi" \
             > compound/.github/workflows/ci.yml
           cat compound/.github/workflows/ci.yml
 
+          # The `decorative` on line 24 is a finding on purpose, so this
+          # exits 1 by design; captured, or `set -e` ends the step here.
+          set +e
           deadassert compound --json > compound.json
+          status=$?
+          set -e
+          test "$status" -eq 1
           python - <<'PY'
           import json
           d = json.load(open("compound.json"))
-          assert d["assertions"] == 1, d["assertions"]
-          assert d["findings"] == [], d["findings"]
+          assert d["assertions"] == 6, d["assertions"]
+          found = [(f["line"], f["kind"]) for f in d["findings"]]
+          assert found == [(24, "decorative")], d["findings"]
           unread = [(u["where"], u["kind"]) for u in d["unread"]]
           assert unread == [
-              ("ci.yml:6", "in a compound"),
-              ("ci.yml:10", "in a compound"),
-              ("ci.yml:14", "in a compound"),
-              ("ci.yml:16", "in a compound"),
               ("ci.yml:18", "diff"),
+              ("ci.yml:22", "in a compound"),
           ], d["unread"]
           PY
 

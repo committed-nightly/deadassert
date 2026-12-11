@@ -293,9 +293,14 @@ def nesting_delta(text: str) -> int:
     return _scan_commands(text)[1]
 
 
-def _scan_commands(text: str) -> tuple[list[str], int, list[str]]:
-    """`command_parts` and `nesting_delta` in one pass. See both."""
+def _scan_commands(text: str) -> tuple[list[str], int, list[str], list[tuple[int, int]]]:
+    """`command_parts` and `nesting_delta` in one pass. See both.
+
+    The fourth value is where each part sits in `text`, for `unfold`, which
+    has to cut a `case` clause off at its terminator and carry on after it.
+    """
     parts: list[str] = []
+    spans: list[tuple[int, int]] = []
     start = 0
     quote: str | None = None
     #: Closers owed to `$(`, `${` and backticks, as in `group_delta`.
@@ -368,6 +373,7 @@ def _scan_commands(text: str) -> tuple[list[str], int, list[str]]:
             continue
         if ch == ";" and braces <= 0 and parens <= 0 and block <= 0:
             parts.append(text[start:index])
+            spans.append((start, index))
             # `;;`, `;&` and `;;&` end a `case` clause. Split as two `;`
             # they came back as empty parts and were dropped, so nothing
             # downstream could tell "end of this clause" from "the next
@@ -375,12 +381,14 @@ def _scan_commands(text: str) -> tuple[list[str], int, list[str]]:
             terminator = next(t for t in CLAUSE_TERMINATORS + (";",) if text.startswith(t, index))
             if terminator != ";":
                 parts.append(terminator)
+                spans.append((index, index + len(terminator)))
             start = index + len(terminator)
             index += len(terminator)
             continue
         index += 1
     parts.append(text[start:])
-    return parts, block + braces + parens, events
+    spans.append((start, len(text)))
+    return parts, block + braces + parens, events, spans
 
 
 def clause_bodies(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
@@ -406,6 +414,218 @@ def clause_bodies(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
                 blocks.append(word)
             elif blocks:
                 blocks.pop()
+    return out
+
+
+#: Where a compound command can end: its closing word, with nothing after
+#: it that would carry the command on. `unfold` checks each one.
+_CLOSER = re.compile(r"(?:\}|\)|\bfi|\bdone|\besac)(?=[\s;&|)}]|$)")
+_LOOPS = ("for", "while", "until", "select")
+_BRANCH_WORD = re.compile(r"^(then|elif|else)\b\s*(.*)$", re.S)
+
+
+def _whole(text: str) -> bool:
+    """Whether `text` is one compound command and nothing else.
+
+    `{ grep -q ok f; } || exit 1` gives the group's status to the `||`, and
+    `if a; then b; fi && c` gives the `if`'s to the `&&`. Taken apart, both
+    would read as if the inside stood alone, so the compound has to close at
+    the very end and nowhere before it.
+    """
+    if nesting_delta(text) != 0:
+        return False
+    for match in _CLOSER.finditer(text):
+        if match.end() < len(text) and nesting_delta(text[: match.end()]) <= 0:
+            return False
+    return True
+
+
+def _listed(text: str) -> list[str] | None:
+    """A command list as the lines it would be written on, compounds unfolded."""
+    out: list[str] = []
+    for part in _scan_commands(text)[0]:
+        part = part.strip()
+        if not part:
+            continue
+        if part in CLAUSE_TERMINATORS:
+            return None
+        out.extend(unfold(part) or [part])
+    return out
+
+
+def _unfold_if(inner: str) -> list[str] | None:
+    lines: list[str] = []
+    header: str | None = "if"
+    condition: list[str] = []
+    body: list[str] = []
+    for part in _scan_commands(inner)[0]:
+        part = part.strip()
+        if not part:
+            continue
+        if part in CLAUSE_TERMINATORS:
+            return None
+        word = _BRANCH_WORD.match(part)
+        rest = word.group(2).strip() if word else part
+        if word and word.group(1) == "then":
+            if header is None or not condition:
+                return None
+            lines.append(f"{header} {'; '.join(condition)}; then")
+            header, condition = None, []
+        elif word and word.group(1) == "elif":
+            if header is not None:
+                return None
+            lines.extend(body)
+            body, header, condition = [], "elif", [rest] if rest else []
+            continue
+        elif word:
+            if header is not None:
+                return None
+            lines.extend(body)
+            body = []
+            lines.append("else")
+        elif header is not None:
+            condition.append(part)
+            continue
+        if rest:
+            body.extend(unfold(rest) or [rest])
+    if header is not None:
+        return None
+    return lines + body + ["fi"]
+
+
+def _unfold_loop(keyword: str, inner: str) -> list[str] | None:
+    header: list[str] = []
+    body: list[str] | None = None
+    for part in _scan_commands(inner)[0]:
+        part = part.strip()
+        if not part:
+            continue
+        if part in CLAUSE_TERMINATORS:
+            return None
+        if body is None:
+            word = re.match(r"^do\b\s*(.*)$", part, re.S)
+            if not word:
+                header.append(part)
+                continue
+            body, part = [], word.group(1).strip()
+            if not part:
+                continue
+        body.extend(unfold(part) or [part])
+    if body is None or not header:
+        return None
+    return [f"{keyword} {'; '.join(header)}; do", *body, "done"]
+
+
+def _unfold_case(text: str) -> list[str] | None:
+    head = re.match(r"^case\s+(.+?)\s+in\s", text)
+    if not head:
+        return None
+    lines = [text[: head.end()].strip()]
+    rest = text[head.end() : -len("esac")]
+    while True:
+        # A clause's own `;;` joined to the next line by `logical_lines`'
+        # `; ` leaves a stray `;` in front of the next pattern.
+        rest = rest.lstrip(" \t;")
+        if not rest:
+            break
+        pattern = CLAUSE_PATTERN.match(rest)
+        if not pattern:
+            return None
+        after = rest[pattern.end() :]
+        parts, _, _, spans = _scan_commands(after)
+        cut = next((i for i, part in enumerate(parts) if part in CLAUSE_TERMINATORS), None)
+        if cut is None:
+            body_text, terminator, rest = after, "", ""
+        else:
+            body_text, terminator = after[: spans[cut][0]], parts[cut]
+            rest = after[spans[cut][1] :]
+        body = _listed(body_text)
+        if body is None:
+            return None
+        label = pattern.group(0).strip()
+        if len(body) <= 1:
+            lines.append(" ".join([label, *body]) + terminator)
+        else:
+            lines.extend([label, *body[:-1], body[-1] + terminator])
+    return [*lines, "esac"]
+
+
+def unfold(text: str) -> list[str] | None:
+    """A compound written on one line, as the lines it would have been written on.
+
+    logbook#107. `scan` reads a logical line from its first command, and it
+    reads a compound by walking the lines its body is on. A body on the same
+    line as its opener has no lines of its own, so
+
+        case x in x) grep -q ok f;; esac
+        { grep -q ok f; }
+        if true; then grep -q ok f; fi
+
+    were read by nothing, though each fails the step under `bash -e` when
+    `ok` is missing. Here they become
+
+        case x in          {                  if true; then
+        x) grep -q ok f;;  grep -q ok f       grep -q ok f
+        esac               }                  fi
+
+    which is what `scan` already reads, so the walk that decides them is the
+    one that decides the multi-line spelling -- nothing new decides anything.
+    Nested compounds unfold too.
+
+    `None` when `text` is not one whole compound: an ordinary command, a
+    compound with anything after its closing word, or one this cannot take
+    apart with confidence. A subshell holding a `case` is declined, because
+    the scanner counts a pattern's `)` as closing the subshell.
+    """
+    text = text.strip()
+    if not text or not _whole(text):
+        return None
+    first = re.match(r"^[^\s;]+", text)
+    word = first.group(0) if first else ""
+    if word == "{" and text.endswith("}") and text[-2:-1] in (" ", "\t", ";"):
+        body = _listed(text[1:-1])
+        return None if body is None else ["{", *body, "}"]
+    if text.startswith("(") and not text.startswith("((") and text.endswith(")"):
+        if re.search(r"\bcase\b", text):
+            return None
+        body = _listed(text[1:-1])
+        return None if body is None else ["(", *body, ")"]
+    if word == "if" and re.search(r"\bfi$", text):
+        return _unfold_if(text[2:-2])
+    if word in _LOOPS and re.search(r"\bdone$", text):
+        return _unfold_loop(word, text[len(word) : -len("done")])
+    if word == "case" and re.search(r"\besac$", text):
+        return _unfold_case(text)
+    return None
+
+
+def unfolded(script: str, written: list[tuple[int, str]]) -> list[tuple[int, str, str]]:
+    """`written` with every one-line compound unfolded, as `(line, text, shown)`.
+
+    `line` is the physical line a piece is written on when it can be found
+    there -- a `{ ... }` group over several lines is one logical line, and a
+    reader sent to its `{` to look at a grep three lines down will not thank
+    us. `shown` is that physical line, or the logical line when it was not
+    found, so a report quotes what the author wrote rather than this
+    module's reconstruction of it.
+    """
+    physical = script.split("\n")
+    out: list[tuple[int, str, str]] = []
+    for position, (lineno, text) in enumerate(written):
+        pieces = unfold(text)
+        if pieces is None:
+            out.append((lineno, text, text))
+            continue
+        last = written[position + 1][0] - 1 if position + 1 < len(written) else len(physical)
+        cursor = lineno
+        for piece in pieces:
+            for number in range(cursor, last + 1):
+                raw = physical[number - 1]
+                if piece in raw and not raw.lstrip().startswith("#"):
+                    cursor = number
+                    break
+            same = lineno == last or cursor == lineno and physical[lineno - 1].strip() == text
+            out.append((cursor, piece, text if same else physical[cursor - 1].strip()))
     return out
 
 
@@ -1048,8 +1268,11 @@ def scan(script: str) -> list[Assertion]:
     it must not do is the thing it did before: read some of them, by accident,
     on whichever body lines happened to start with a matcher.
     """
-    written = logical_lines(script)
-    lines = clause_bodies(written)
+    # One-line compounds come apart first -- logbook#107 -- so that what is
+    # read below is always a body on lines of its own.
+    pieces = unfolded(script, logical_lines(script))
+    written = [(lineno, shown) for lineno, _, shown in pieces]
+    lines = clause_bodies([(lineno, text) for lineno, text, _ in pieces])
     spans = function_spans(script)
     found: list[Assertion] = []
     #: How many compound commands are open at the start of each line, and

@@ -184,14 +184,17 @@ stops being reported.
   matcher in it is printed under `not read:` as `in a string`. Anywhere else
   it is data, and `printf '%s\n' "grep -q ok out.txt" > fixture` is not an
   assertion.
-- **A matcher inside a compound written on one line is not read.** It is
-  read a line at a time, and a body on the same line as its opener has no
-  lines of its own: `case x in x) grep -q ok f;; esac`, `{ grep -q ok f; }`,
-  `if true; then grep -q ok f; fi`, and a `{ … }` group over several lines,
-  which is joined into one. Each of those fails the step when `ok` is
-  missing, and each used to come back `No assertions here`. Now they are
-  printed under `not read:` as `in a compound` (logbook#104). Written over
-  several lines without the braces, the same `case` or `if` is read.
+- **A compound written on one line is read as if it were written out.**
+  `case x in x) grep -q ok f;; esac`, `{ grep -q ok f; }`,
+  `if true; then grep -q ok f; fi`, a one-line loop or subshell, and a
+  `{ … }` group over several lines are taken apart into the lines they would
+  have been written on, and read exactly as those are (logbook#107). Each
+  used to come back `No assertions here` (logbook#104). This only happens
+  when the compound is the whole line: in `{ grep -q ok f; } || exit 1` the
+  group's status belongs to the `||`, and taking it apart would lose that,
+  so it is printed under `not read:` as `in a compound` instead. So is a
+  `case` clause whose body opens an `if` on the pattern's own line, and a
+  subshell holding a `case`.
 - **Control flow that is not a verdict is declined, not guessed.** A matcher
   in a `while`/`until` condition is a poll, not an assertion — the loop ends,
   the step carries on. A condition whose branch *also* asserts is one side of
@@ -314,9 +317,10 @@ a matcher in a string a shell is told to run. Before, a `bash -c "…"` body
 broken over lines was read as this script's own lines, and the same quoted
 grep was a `decorative` finding under one version and `not decided:` under
 the next (logbook#105). `in a compound` is a matcher in a compound command
-written on one line, where nothing reached it at all: a file whose one
-guard was `case "$RUNNER_OS" in Linux) grep -q ok out.txt;; esac` got `No
-assertions here … Nothing to check.` (logbook#104).
+written on one line that could not be taken apart, usually because the
+compound's status goes on to an `||` or `&&`. Before logbook#104 a file whose
+one guard was `case "$RUNNER_OS" in Linux) grep -q ok out.txt;; esac` got `No
+assertions here … Nothing to check.`; since logbook#107 that guard is read.
 
 **This decides nothing.** It does not judge whether a `diff` can fail; it
 reports that one is there and was not read. The same move the tool already
