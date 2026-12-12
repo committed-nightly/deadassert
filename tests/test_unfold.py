@@ -88,6 +88,79 @@ PAIRS = [
         "if true; then\n  case x in\n    x) grep -q ok f;;\n  esac\nfi",
         "needs-match",
     ),
+    # logbook#110: a compound straight after a pattern's `)`, and a pattern's
+    # `)` inside a subshell. Both were declined and announced.
+    (
+        "case x in x) if true; then grep -q ok f; fi;; esac",
+        "case x in\n  x)\n    if true; then\n      grep -q ok f\n    fi;;\nesac",
+        "needs-match",
+    ),
+    (
+        "case x in (x) if grep -q ok f; then exit 1; fi;; esac",
+        "case x in\n  (x)\n    if grep -q ok f; then\n      exit 1\n    fi;;\nesac",
+        "needs-no-match",
+    ),
+    (
+        "case x in x) if grep -q ok f; then :; else exit 1; fi;& y) echo y;; esac",
+        "case x in\n  x)\n    if grep -q ok f; then\n      :\n    else\n      exit 1\n"
+        "    fi;&\n  y) echo y;;\nesac",
+        "needs-match",
+    ),
+    (
+        "case x in x) { grep -q ok f; echo after; };; esac",
+        "case x in\n  x)\n    {\n      grep -q ok f\n      echo after\n    };;\nesac",
+        "needs-match",
+    ),
+    (
+        "( case x in x) grep -q ok f;; esac )",
+        "(\n  case x in\n    x) grep -q ok f;;\n  esac\n)",
+        "needs-match",
+    ),
+    (
+        "( case x in (x) grep -q ok f;; esac; echo after )",
+        "(\n  case x in\n    (x) grep -q ok f;;\n  esac\n  echo after\n)",
+        "needs-match",
+    ),
+    # A pattern spelled like a keyword is a pattern. `for)` opened a loop.
+    (
+        "case for in for) grep -q ok f;; esac",
+        "case for in\n  for) grep -q ok f;;\nesac",
+        "needs-match",
+    ),
+    # Found on the way: the same one-line compound in a `case` written over
+    # several lines. `unfold` saw `x) if ...` and declined it as not a
+    # compound, so it was announced as well.
+    (
+        "case x in\n  x) if true; then grep -q ok f; fi;;\nesac",
+        "case x in\n  x)\n    if true; then\n      grep -q ok f\n    fi;;\nesac",
+        "needs-match",
+    ),
+    (
+        "case x in\n  y) echo y;;\n  x) for i in 1; do grep -q ok f; done\n  ;;\nesac",
+        "case x in\n  y) echo y;;\n  x)\n    for i in 1; do\n      grep -q ok f\n    done\n  ;;\nesac",
+        "needs-match",
+    ),
+    # The terminator goes back on: `;&` runs `echo y` after the `&&` list,
+    # so the list's status never reaches the step. With `;;` it would.
+    (
+        "case x in\n  x) if true; then grep -q ok f && echo found; fi;&\n  y) echo y;;\nesac",
+        "case x in\n  x)\n    if true; then\n      grep -q ok f && echo found\n"
+        "    fi;&\n  y) echo y;;\nesac",
+        "decorative",
+    ),
+    (
+        "case x in\n  x) if true; then grep -q ok f && echo found; fi;;\n  y) echo y;;\nesac",
+        "case x in\n  x)\n    if true; then\n      grep -q ok f && echo found\n"
+        "    fi;;\n  y) echo y;;\nesac",
+        "needs-match",
+    ),
+    # And a group that opens on the line after its pattern, which `main`
+    # announced however it was spelled.
+    (
+        "case x in\n  x)\n    { grep -q ok f; echo after; };;\nesac",
+        "case x in\n  x)\n    {\n      grep -q ok f\n      echo after\n    };;\nesac",
+        "needs-match",
+    ),
 ]
 
 
@@ -149,6 +222,11 @@ class TestUnfold:
                 "{ if a; then { b; }; fi; }",
                 ["{", "if a; then", "{", "b", "}", "fi", "}"],
             ),
+            (
+                "case x in x) if a; then b; fi;; esac",
+                ["case x in", "x)", "if a; then", "b", "fi;;", "esac"],
+            ),
+            ("( case x in x) a;; esac )", ["(", "case x in", "x) a;;", "esac", ")"]),
         ],
     )
     def test_lines(self, text, lines):
@@ -171,8 +249,9 @@ class TestUnfold:
             "$(grep ok f)",
             # Unfinished, or not this module's to guess at.
             "if a; then b",
-            "( case x in x) a;; esac )",
             "case x in x) a;; esac; echo",
+            "( case x in x) a;; esac ) || exit 1",
+            "case x in x) if a; then b; fi && c;; esac; echo",
         ],
     )
     def test_declined(self, text):
@@ -187,11 +266,9 @@ class TestStillAnnounced:
         [
             "{ grep -q ok f; } || exit 1",
             "if true; then grep -q ok f; fi && echo done",
-            "( case x in x) grep -q ok f;; esac )",
-            # The scanner does not count an `if` straight after a pattern's
-            # `)` as opening anything, so its `fi` looks like the `case`
-            # closing early. Declined rather than unfolded wrongly.
-            "case x in x) if true; then grep -q ok f; fi;; esac",
+            # The clause's compound gives its status to the `||`, so a
+            # clause line is only unfolded when its body is the compound.
+            "case x in\n  x) { grep -q ok f; } || exit 1;;\nesac",
         ],
     )
     def test_announced(self, script):
