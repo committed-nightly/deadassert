@@ -192,9 +192,12 @@ stops being reported.
   used to come back `No assertions here` (logbook#104). This only happens
   when the compound is the whole line: in `{ grep -q ok f; } || exit 1` the
   group's status belongs to the `||`, and taking it apart would lose that,
-  so it is printed under `not read:` as `in a compound` instead. So is a
-  `case` clause whose body opens an `if` on the pattern's own line, and a
-  subshell holding a `case`.
+  so it is printed under `not read:` as `in a compound` instead. A `case`
+  clause whose whole body is a one-line compound, as in
+  `x) if true; then grep -q ok f; fi;;`, is taken apart the same way,
+  whether the `case` is on one line or several. So is a subshell holding a
+  `case` (logbook#110). Inside a `case`, a pattern stays a pattern: `for)`
+  doesn't open a loop, and its `)` doesn't close a subshell.
 - **Control flow that is not a verdict is declined, not guessed.** A matcher
   in a `while`/`until` condition is a poll, not an assertion — the loop ends,
   the step carries on. A condition whose branch *also* asserts is one side of

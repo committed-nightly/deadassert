@@ -327,6 +327,56 @@ class TestCommandParts:
         assert shell.command_parts("grep -q B f & exit 1") == ["grep -q B f & exit 1"]
 
 
+class TestCasePatterns:
+    """logbook#110: inside a `case`, a pattern is not a command.
+
+    The scanner found where a command starts by the character before it, and
+    a pattern's `)` is not one of those. So in `x) if a; then b; fi;;` the
+    `if` opened nothing and the `fi` closed the `case`. The pattern's `(` and
+    `)` also counted as a subshell's.
+    """
+
+    @pytest.mark.parametrize(
+        ("text", "events"),
+        [
+            ("case x in x) if a; then b; fi;; esac", ["case", "if", "fi", "esac"]),
+            ("case x in (x) if a; then b; fi;; esac", ["case", "if", "fi", "esac"]),
+            ("case x in a|b) for i in 1; do c; done;; esac", ["case", "for", "done", "esac"]),
+            # A pattern spelled like a keyword opens nothing.
+            ("case x in for) a;; if) b;; esac", ["case", "esac"]),
+            ("case if in if) a;; esac", ["case", "esac"]),
+            # After `;&` and `;;&` the next thing is a pattern too.
+            ("case x in x) a;& for) if b; then c; fi;;& *) d;; esac", ["case", "if", "fi", "esac"]),
+            # A body word after the pattern is an argument like any other.
+            ("case x in x) echo if;; esac", ["case", "esac"]),
+            ("case x in esac", ["case", "esac"]),
+        ],
+    )
+    def test_events(self, text, events):
+        assert shell.block_events(text) == events
+        assert shell.nesting_delta(text) == 0
+
+    def test_a_subshells_paren_is_not_a_patterns(self):
+        assert shell.nesting_delta("( case x in x) a;; esac") == 1
+        assert shell.nesting_delta("( case x in (x) a;; esac )") == 0
+
+    def test_a_subshell_in_a_clause_body_still_counts(self):
+        assert shell.nesting_delta("case x in x) ( a;; esac") == 1
+        assert shell.nesting_delta("case x in x) (cd d && a);; esac") == 0
+
+    def test_a_substitutions_paren_still_closes_nothing(self):
+        # Why `)` did not just join `_COMMAND_AFTER`: then `fi` here would
+        # be a command and close a block.
+        assert shell.block_events("echo $(date) fi") == []
+        assert shell.block_events("case x in x) echo $(a) fi;; esac") == ["case", "esac"]
+
+    def test_the_separators_inside_a_clause_do_not_split_the_case(self):
+        assert shell.command_parts("case x in x) a; b;; y) c;; esac; d") == [
+            "case x in x) a; b;; y) c;; esac",
+            "d",
+        ]
+
+
 class TestOneLineIf:
     """An `if` must read the same whether it is written on one line or four.
 

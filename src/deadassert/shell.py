@@ -309,9 +309,24 @@ def _scan_commands(text: str) -> tuple[list[str], int, list[str], list[tuple[int
     parens = 0
     block = 0
     events: list[str] = []
+    #: The open compound keywords, innermost last, so a `case` can be told
+    #: from the `if` inside it. `block` is their count, but can go negative
+    #: on a line holding only a closer; this cannot.
+    blocks: list[str] = []
+    #: Where the innermost `case` is in its own grammar -- logbook#110.
+    #: "header" until its `in`, then "pattern" until the `)` that ends a
+    #: clause's patterns, then "body" until a `;;`, `;&` or `;;&` puts it
+    #: back to "pattern". Inside a pattern no word opens or closes a block
+    #: (`for)` is a pattern, not a loop), except `esac`, and its `(` and `)`
+    #: are the pattern's, not a subshell's.
+    case_at: list[str] = []
+    #: Where the last pattern's `)` ended: the first word after it is a
+    #: command, though `)` is not in `_COMMAND_AFTER` -- see `_is_command`.
+    after_pattern = -1
     index = 0
     while index < len(text):
         ch = text[index]
+        in_pattern = bool(blocks) and blocks[-1] == "case" and case_at[-1] == "pattern"
         if quote:
             if ch == quote:
                 quote = None
@@ -352,6 +367,12 @@ def _scan_commands(text: str) -> tuple[list[str], int, list[str], list[tuple[int
             braces -= 1
             index += 1
             continue
+        if in_pattern and ch in "()":
+            if ch == ")":
+                case_at[-1] = "body"
+                after_pattern = index + 1
+            index += 1
+            continue
         if ch == "(":
             parens += 1
             index += 1
@@ -362,15 +383,30 @@ def _scan_commands(text: str) -> tuple[list[str], int, list[str], list[tuple[int
             continue
         if ch.isalpha() or ch == "_":
             word = re.match(r"\w+", text[index:]).group(0)
-            if _is_command(text, index):
+            if blocks and blocks[-1] == "case" and case_at[-1] == "header":
+                if word == "in":
+                    case_at[-1] = "pattern"
+            elif in_pattern and word != "esac":
+                pass
+            elif _is_command(text, index) or (
+                after_pattern >= 0 and not text[after_pattern:index].strip()
+            ):
                 if word in _BLOCK_OPEN:
                     block += 1
                     events.append(word)
+                    blocks.append(word)
+                    case_at.append("header" if word == "case" else "")
                 elif word in _BLOCK_CLOSE:
                     block -= 1
                     events.append(word)
+                    if blocks:
+                        blocks.pop()
+                        case_at.pop()
             index += len(word)
             continue
+        if ch == ";" and blocks and blocks[-1] == "case" and case_at[-1] == "body":
+            if text.startswith((";;", ";&"), index):
+                case_at[-1] = "pattern"
         if ch == ";" and braces <= 0 and parens <= 0 and block <= 0:
             parts.append(text[start:index])
             spans.append((start, index))
@@ -574,8 +610,7 @@ def unfold(text: str) -> list[str] | None:
 
     `None` when `text` is not one whole compound: an ordinary command, a
     compound with anything after its closing word, or one this cannot take
-    apart with confidence. A subshell holding a `case` is declined, because
-    the scanner counts a pattern's `)` as closing the subshell.
+    apart with confidence.
     """
     text = text.strip()
     if not text or not _whole(text):
@@ -586,8 +621,6 @@ def unfold(text: str) -> list[str] | None:
         body = _listed(text[1:-1])
         return None if body is None else ["{", *body, "}"]
     if text.startswith("(") and not text.startswith("((") and text.endswith(")"):
-        if re.search(r"\bcase\b", text):
-            return None
         body = _listed(text[1:-1])
         return None if body is None else ["(", *body, ")"]
     if word == "if" and re.search(r"\bfi$", text):
@@ -597,6 +630,27 @@ def unfold(text: str) -> list[str] | None:
     if word == "case" and re.search(r"\besac$", text):
         return _unfold_case(text)
     return None
+
+
+def _unfold_clause(text: str, body: str) -> list[str] | None:
+    """A `case` clause's line whose body is a one-line compound, unfolded.
+
+    `x) if a; then grep -q ok f; fi;;` inside a `case` written over several
+    lines, or `{ ...; };;` when the group opened on the line after `x)`.
+    `body` is the line as `clause_bodies` left it, pattern off; the pattern
+    and the terminator go back on the first and last pieces, which is how
+    `_unfold_case` writes a clause out. `None` when the line has neither,
+    because then it is `unfold`'s and `unfold` already said no.
+    """
+    label = text[: len(text) - len(body)].strip()
+    end = _TRAILING_TERMINATOR.search(body)
+    if not label and not end:
+        return None
+    terminator = end.group(0).strip() if end else ""
+    pieces = unfold(body[: end.start()] if end else body)
+    if pieces is None:
+        return None
+    return [*([label] if label else []), *pieces[:-1], pieces[-1] + terminator]
 
 
 def unfolded(script: str, written: list[tuple[int, str]]) -> list[tuple[int, str, str]]:
@@ -611,8 +665,9 @@ def unfolded(script: str, written: list[tuple[int, str]]) -> list[tuple[int, str
     """
     physical = script.split("\n")
     out: list[tuple[int, str, str]] = []
+    bodies = clause_bodies(written)
     for position, (lineno, text) in enumerate(written):
-        pieces = unfold(text)
+        pieces = unfold(text) or _unfold_clause(text, bodies[position][1])
         if pieces is None:
             out.append((lineno, text, text))
             continue
