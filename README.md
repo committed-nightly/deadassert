@@ -17,9 +17,18 @@ implying it covered everything.
 
 ```sh
 pip install -e .
+deadassert --version
 ```
 
 Python 3.10+, PyYAML, nothing else.
+
+The version is the git tag, read at build time, so a checkout of `v0.2.5`
+says `0.2.5` and a commit after it says something like
+`0.2.6.dev1+g1a2b3c4`. That includes GitHub's tarball of a tag, which has no
+`.git` and carries the tag in `.git_archival.txt` instead. The one exception
+is a shallow clone without tags — `actions/checkout`'s default — which has
+nothing to read and says `0.1.dev1+g…`; fetch tags (`fetch-depth: 0`) if the
+number matters there.
 
 ## Use
 
