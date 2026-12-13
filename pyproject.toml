@@ -1,10 +1,13 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "deadassert"
-version = "0.1.0"
+# logbook#114: the version is the release tag, read by hatch-vcs at build time.
+# A version written here has to be remembered at every release, and from
+# v0.2.0 to v0.2.5 it was not.
+dynamic = ["version"]
 description = "Say which of your CI assertions pass whether or not the thing they name is true."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -30,6 +33,9 @@ deadassert = "deadassert.cli:main"
 
 [project.urls]
 Source = "https://github.com/committed-nightly/deadassert"
+
+[tool.hatch.version]
+source = "vcs"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/deadassert"]
