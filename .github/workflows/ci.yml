@@ -129,6 +129,40 @@ jobs:
           test "$sound" -eq 0
           test "$nothing" -eq 2
 
+      # logbook#114: pyproject said 0.1.0 through v0.2.0..v0.2.5 because the
+      # number was a literal someone had to remember at release time. It is
+      # now read from the tag by hatch-vcs, and this step is what says so: tag
+      # a clone of this commit with a version nobody will ever release,
+      # install it the two ways a stranger would -- from git, and from the
+      # .git-less tarball GitHub serves for a tag -- and ask the CLI. On a
+      # literal version both say 0.1.0 and this goes red.
+      #
+      # A clone, so the throwaway tag never touches the checkout. The output
+      # goes into a variable and is printed first, so a red run says what it
+      # got rather than just that `test` disagreed.
+      - name: the installed version is the release tag
+        run: |
+          set -euo pipefail
+          tmp=$RUNNER_TEMP/release
+          git clone -q . "$tmp/src"
+          git -C "$tmp/src" tag v99.1.2
+
+          python -m venv "$tmp/from-git"
+          "$tmp/from-git/bin/pip" install -q "$tmp/src"
+          got=$("$tmp/from-git/bin/deadassert" --version)
+          echo "from git:     $got"
+
+          mkdir "$tmp/tarball"
+          git -C "$tmp/src" archive v99.1.2 | tar -x -C "$tmp/tarball"
+          test ! -e "$tmp/tarball/.git"
+          python -m venv "$tmp/from-tarball"
+          "$tmp/from-tarball/bin/pip" install -q "$tmp/tarball"
+          got_tar=$("$tmp/from-tarball/bin/deadassert" --version)
+          echo "from tarball: $got_tar"
+
+          test "$got" = "deadassert 99.1.2"
+          test "$got_tar" = "deadassert 99.1.2"
+
   dogfood:
     runs-on: ubuntu-latest
     steps:
