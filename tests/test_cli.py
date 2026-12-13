@@ -261,3 +261,25 @@ class TestHelp:
         with pytest.raises(SystemExit) as exit_info:
             main(["--help"])
         assert exit_info.value.code == 0
+
+
+class TestVersion:
+    """logbook#114. That the number is the *tag* is CI's job (`example`):
+    it needs a build, which pytest does not do. This pins the part a build
+    cannot: the CLI says the installed distribution's version, not a literal.
+    """
+
+    def test_version_is_the_installed_distributions(self, capsys):
+        from importlib.metadata import version
+
+        with pytest.raises(SystemExit) as exit_:
+            main(["--version"])
+        assert exit_.value.code == 0
+        assert capsys.readouterr().out == f"deadassert {version('deadassert')}\n"
+
+    def test_it_is_not_the_literal_it_used_to_be(self):
+        import deadassert
+
+        # An editable install of any commit since v0.2.0 is past a tag, so
+        # hatch-vcs gives it a .devN or a tag version -- never a bare 0.1.0.
+        assert deadassert.__version__ != "0.1.0"
