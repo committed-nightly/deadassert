@@ -41,7 +41,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from . import shell, unread, workflows
+from . import mute, shell, unread, workflows
 from .shell import Assertion
 from .workflows import Script, WorkflowError
 
@@ -97,6 +97,9 @@ class Result:
     unread: list[tuple[str, str, str]] = field(default_factory=list)
     #: How many `run:` scripts hold at least one of those.
     unread_scripts: int = 0
+    #: Captures that end the step before the check written for them, as
+    #: `(where, command, check where, why)`. Not findings: see `mute.py`.
+    mute: list[tuple[str, str, str, str]] = field(default_factory=list)
 
     @property
     def live(self) -> list[tuple[Script, Assertion]]:
@@ -318,6 +321,19 @@ def analyse(
                         f"{os.path.basename(rel)}:{script.line_of(item.line)}",
                         item.kind,
                         item.text,
+                    )
+                )
+            for item in mute.scan(script.body, script.shell):
+                name = os.path.basename(rel)
+                result.mute.append(
+                    (
+                        f"{name}:{script.line_of(item.line)}",
+                        item.text,
+                        f"{name}:{script.line_of(item.check)}",
+                        f"{item.why}, and under bash -e that ends the step on this line -- "
+                        f"so when it does, the check of ${item.name} on {name}:"
+                        f"{script.line_of(item.check)} never runs and the step fails "
+                        "without saying why",
                     )
                 )
             for assertion in shell.scan(script.body):
