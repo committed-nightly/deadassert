@@ -100,11 +100,29 @@ class TestUnreadableWorkflow:
         assert err.splitlines()[0] == f"deadassert: {self.CI}: {reason}"
         assert err.count(self.CI) == 1
 
-    def test_not_yaml_names_the_path_once(self, capsys, tmp_path):
-        root = self.write(tmp_path, b"name: [unclosed\n")
-        _, _, err = run(capsys, root)
-        assert err.startswith(f"deadassert: {self.CI}: not valid YAML: ")
-        assert err.count(self.CI) == 1
+    @pytest.mark.parametrize(
+        ("content", "reason"),
+        [
+            (b"name: [unclosed\n", "line 2, column 1: expected ',' or ']', but got '<stream end>'"),
+            (b"a: b\n  c: d\n", "line 2, column 4: mapping values are not allowed here"),
+            (b"on: push\nb: *nope\n", "line 2, column 4: found undefined alias 'nope'"),
+            (
+                b"on: push\nb: \x00\n",
+                "line 2: unacceptable character #x0000: special characters are not allowed",
+            ),
+        ],
+    )
+    def test_not_yaml_is_one_line_with_where_and_what(self, capsys, tmp_path, content, reason):
+        """It was PyYAML's several lines, with the source quoted and the file
+        called "<unicode string>"."""
+        root = self.write(tmp_path, content)
+        code, out, err = run(capsys, root)
+        assert code == 2
+        assert out == ""
+        assert err == (
+            f"deadassert: {self.CI}: not valid YAML: {reason}\n"
+            "deadassert: no workflow file could be read\n"
+        )
 
     @pytest.mark.skipif(
         not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file"

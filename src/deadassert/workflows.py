@@ -204,6 +204,25 @@ def _run_marks(text: str) -> dict[tuple[str, int], int]:
     return marks
 
 
+def _yaml_reason(exc: yaml.YAMLError, text: str) -> str:
+    """PyYAML's error as one line: where, then what.
+
+    `str()` of one is several lines, quotes the source with a caret, and
+    calls the file `"<unicode string>"`. On stderr each diagnostic is one
+    line that starts with the path, and the caller has the path.
+    """
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None)
+    if mark is not None and problem:
+        return f"line {mark.line + 1}, column {mark.column + 1}: {problem}"
+    position = getattr(exc, "position", None)  # a ReaderError: a character YAML refuses
+    first = str(exc).split("\n", 1)[0]
+    if isinstance(position, int):
+        line = text.count("\n", 0, position) + 1
+        return f"line {line}: {first}"
+    return first
+
+
 def load(root: str, relative_path: str) -> Workflow:
     """Read one workflow file. Raises `WorkflowError` on anything unreadable."""
     full = os.path.join(root, relative_path)
@@ -226,7 +245,7 @@ def load(root: str, relative_path: str) -> Workflow:
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise WorkflowError(relative_path, f"not valid YAML: {exc}") from exc
+        raise WorkflowError(relative_path, f"not valid YAML: {_yaml_reason(exc, text)}") from exc
 
     if doc is None:
         raise WorkflowError(relative_path, "empty file")
