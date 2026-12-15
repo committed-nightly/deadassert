@@ -134,7 +134,7 @@ class TestUnreadableWorkflow:
         try:
             code, out, err = run(capsys, root)
         finally:
-            os.chmod(path, 0o644)
+            os.chmod(path, 0o600)
         assert code == 2
         assert out == ""
         assert err.splitlines()[0] == f"deadassert: {self.CI}: permission denied"
