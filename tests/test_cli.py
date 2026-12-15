@@ -121,6 +121,37 @@ class TestUnreadableWorkflow:
         assert out == ""
         assert err.splitlines()[0] == f"deadassert: {self.CI}: permission denied"
 
+    def test_a_workflow_that_is_not_utf8_is_unreadable_not_a_crash(self, capsys, tmp_path):
+        """It was a traceback and exit 1, which is this tool's code for findings."""
+        root = self.write(tmp_path, b"on: push\n# caf\xe9\n")
+        code, out, err = run(capsys, root)
+        assert code == 2
+        assert out == ""
+        assert err.splitlines()[0] == (f"deadassert: {self.CI}: not UTF-8 (byte 0xe9 on line 2)")
+
+    def test_the_line_is_counted_in_a_file_bigger_than_a_read_buffer(self, capsys, tmp_path):
+        """30 KB, so the line number is right only if the offset it is
+        counted from is the file's and not a buffer's."""
+        padding = b"# " + b"x" * 97 + b"\n"
+        root = self.write(tmp_path, b"on: push\n" + padding * 300 + b"# \xe9\n")
+        _, _, err = run(capsys, root)
+        assert err.splitlines()[0] == f"deadassert: {self.CI}: not UTF-8 (byte 0xe9 on line 302)"
+
+    def test_one_bad_file_among_good_ones_is_named_and_the_rest_are_read(self, capsys, tmp_path):
+        directory = tmp_path / ".github" / "workflows"
+        directory.mkdir(parents=True)
+        (directory / "a.yml").write_bytes(b"\xff\xfe")
+        (directory / "b.yml").write_text(
+            "on: push\njobs:\n  j:\n    steps:\n      - run: grep -qxF 'ok' out.txt\n"
+        )
+        code, out, err = run(capsys, str(tmp_path))
+        assert code == 0
+        assert (
+            err
+            == f"deadassert: {os.path.join('.github', 'workflows', 'a.yml')}: not UTF-8 (byte 0xff on line 1)\n"
+        )
+        assert "1 assertion" in out
+
     def test_json_why_is_the_reason_without_the_path(self, capsys, tmp_path):
         """`unreadable` already has `path`; `why` repeated it."""
         directory = tmp_path / ".github" / "workflows"
@@ -131,6 +162,20 @@ class TestUnreadableWorkflow:
         assert json.loads(out)["unreadable"] == [
             {"path": os.path.join(".github", "workflows", "a.yml"), "why": "empty file"}
         ]
+
+
+class TestAgainstWithAStrayByte:
+    def test_a_log_that_is_not_utf8_is_still_read(self, capsys, tmp_path):
+        """A stray byte in captured output used to be a traceback and exit 1.
+
+        The line holding it still matches on the text around it."""
+        root = repo(tmp_path, "grep -qF 'Build OK' out.txt")
+        log = tmp_path / "out.txt"
+        log.write_bytes(b"\x1b[0m\xff garbage\nBuild OK \xfe\n")
+        code, out, err = run(capsys, root, "--against", str(log), "--json")
+        assert code == 0
+        assert err == ""
+        assert json.loads(out)["not_matched"] == []
 
 
 class TestNothingToCheck:

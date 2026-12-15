@@ -215,6 +215,14 @@ def load(root: str, relative_path: str) -> Workflow:
         # path a second time in Python's spelling. The reason alone will do.
         reason = (exc.strerror or "cannot be read").lower()
         raise WorkflowError(relative_path, reason) from exc
+    except UnicodeDecodeError as exc:
+        # Not an OSError, so this used to escape as a traceback, and Python
+        # exits 1 on one, which is this tool's code for "findings".
+        # `read()` decodes the whole file at once, so `exc.object` is all of
+        # it and `exc.start` is the byte's offset in the file.
+        line = exc.object.count(b"\n", 0, exc.start) + 1
+        byte = exc.object[exc.start]
+        raise WorkflowError(relative_path, f"not UTF-8 (byte 0x{byte:02x} on line {line})") from exc
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
