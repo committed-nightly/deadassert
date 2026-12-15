@@ -72,6 +72,67 @@ class TestExitCodes:
         assert err.startswith("deadassert: ")
 
 
+class TestUnreadableWorkflow:
+    """logbook#115: the path was printed twice, once by the reader and once
+    by the caller. Each shape is checked line-for-line, so a third prefix or
+    a missing one shows up as well as a second."""
+
+    CI = os.path.join(".github", "workflows", "ci.yml")
+
+    def write(self, tmp_path, content: bytes) -> str:
+        directory = tmp_path / ".github" / "workflows"
+        directory.mkdir(parents=True)
+        (directory / "ci.yml").write_bytes(content)
+        return str(tmp_path)
+
+    @pytest.mark.parametrize(
+        ("content", "reason"),
+        [
+            (b"", "empty file"),
+            (b"- one\n- two\n", "top level is not a mapping"),
+        ],
+    )
+    def test_the_path_is_printed_once(self, capsys, tmp_path, content, reason):
+        root = self.write(tmp_path, content)
+        code, out, err = run(capsys, root)
+        assert code == 2
+        assert out == ""
+        assert err.splitlines()[0] == f"deadassert: {self.CI}: {reason}"
+        assert err.count(self.CI) == 1
+
+    def test_not_yaml_names_the_path_once(self, capsys, tmp_path):
+        root = self.write(tmp_path, b"name: [unclosed\n")
+        _, _, err = run(capsys, root)
+        assert err.startswith(f"deadassert: {self.CI}: not valid YAML: ")
+        assert err.count(self.CI) == 1
+
+    @pytest.mark.skipif(
+        not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file"
+    )
+    def test_a_file_it_may_not_open_is_a_sentence_with_the_path_once(self, capsys, tmp_path):
+        root = self.write(tmp_path, b"on: push\n")
+        path = os.path.join(root, self.CI)
+        os.chmod(path, 0)
+        try:
+            code, out, err = run(capsys, root)
+        finally:
+            os.chmod(path, 0o644)
+        assert code == 2
+        assert out == ""
+        assert err.splitlines()[0] == f"deadassert: {self.CI}: permission denied"
+
+    def test_json_why_is_the_reason_without_the_path(self, capsys, tmp_path):
+        """`unreadable` already has `path`; `why` repeated it."""
+        directory = tmp_path / ".github" / "workflows"
+        directory.mkdir(parents=True)
+        (directory / "a.yml").write_text("")
+        (directory / "b.yml").write_text("on: push\njobs: {}\n")
+        _, out, _ = run(capsys, str(tmp_path), "--json")
+        assert json.loads(out)["unreadable"] == [
+            {"path": os.path.join(".github", "workflows", "a.yml"), "why": "empty file"}
+        ]
+
+
 class TestNothingToCheck:
     """logbook#62: a clean verdict over no assertions is not a clean verdict."""
 

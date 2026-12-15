@@ -42,7 +42,18 @@ POSIX_SHELLS = ("bash", "sh", "dash", "zsh", "ksh")
 
 
 class WorkflowError(ValueError):
-    """A file that could not be read as a workflow."""
+    """A file that could not be read as a workflow.
+
+    The path and the reason are kept apart. Whoever reports it already has
+    the path in hand and prints it once (logbook#115: it came out twice,
+    because this message and its caller both put it in front). `str()` still
+    reads `<path>: <reason>`, for anyone calling `load` on its own.
+    """
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
 
 
 @dataclass
@@ -200,16 +211,19 @@ def load(root: str, relative_path: str) -> Workflow:
         with open(full, encoding="utf-8") as handle:
             text = handle.read()
     except OSError as exc:
-        raise WorkflowError(f"{relative_path}: {exc}") from exc
+        # `str(exc)` is `[Errno 13] Permission denied: '<full path>'`, the
+        # path a second time in Python's spelling. The reason alone will do.
+        reason = (exc.strerror or "cannot be read").lower()
+        raise WorkflowError(relative_path, reason) from exc
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise WorkflowError(f"{relative_path}: not valid YAML: {exc}") from exc
+        raise WorkflowError(relative_path, f"not valid YAML: {exc}") from exc
 
     if doc is None:
-        raise WorkflowError(f"{relative_path}: empty file")
+        raise WorkflowError(relative_path, "empty file")
     if not isinstance(doc, dict):
-        raise WorkflowError(f"{relative_path}: top level is not a mapping")
+        raise WorkflowError(relative_path, "top level is not a mapping")
 
     workflow = Workflow(path=relative_path, name=str(doc.get("name") or relative_path))
     marks = _run_marks(text)

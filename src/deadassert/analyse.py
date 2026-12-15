@@ -305,7 +305,7 @@ def analyse(
         try:
             workflow = workflows.load(root, rel)
         except WorkflowError as exc:
-            result.unreadable.append((rel, str(exc)))
+            result.unreadable.append((rel, exc.reason))
             continue
         result.files.append(rel)
         for label, shell_name in workflow.foreign:
