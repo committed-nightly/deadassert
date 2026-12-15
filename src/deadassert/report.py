@@ -81,6 +81,13 @@ def nothing_to_check(result: Result) -> str:
     )
     if result.unread:
         return f"{read} What it does not read: {_gap(result)}, listed below."
+    if result.mute:
+        # logbook#109: a capture is not an assertion here (logbook#70), but
+        # one that can end the step is not nothing either.
+        return (
+            f"{read} Captures are not counted as assertions, and {len(result.mute)} of "
+            "them can end the step before the check written for it, listed below."
+        )
     return f"{read} Nothing to check."
 
 
@@ -97,7 +104,7 @@ def error_lines(result: Result) -> list[str]:
 def _tail(result: Result) -> list[str]:
     """The blocks under every verdict: what was not matched, decided or read."""
     out: list[str] = []
-    for block in (_absent_block, _undecided_block, _unread_block):
+    for block in (_absent_block, _mute_block, _undecided_block, _unread_block):
         lines = block(result)
         if lines:
             out.append("")
@@ -161,6 +168,22 @@ def _absent_block(result: Result) -> list[str]:
     return lines
 
 
+def _mute_block(result: Result) -> list[str]:
+    """Captures that fail the step before its own check can say why. See `mute.py`.
+
+    Not a finding, and not in the exit code: the step these are in does go
+    red when it should. What it does not do is print the message somebody
+    wrote for that case.
+    """
+    if not result.mute:
+        return []
+    lines = ["fails before its check:"]
+    for where, command, _, why in result.mute:
+        lines.append(f"  {where}  {command}")
+        lines.append(_wrap(why, "      "))
+    return lines
+
+
 def _undecided_block(result: Result) -> list[str]:
     if not result.undecided:
         return []
@@ -213,6 +236,7 @@ def as_json(result: Result) -> str:
         "unread_scripts": result.unread_scripts,
         "unread": [{"where": w, "kind": k, "command": c} for w, k, c in result.unread],
         "undecided": [{"where": w, "why": y} for w, y in result.undecided],
+        "mute": [{"where": w, "command": c, "check": k, "why": y} for w, c, k, y in result.mute],
         "foreign": [{"where": w, "shell": s} for w, s in result.foreign],
         "unreadable": [{"path": p, "why": y} for p, y in result.unreadable],
         "not_matched": [{"where": w, "pattern": p} for w, p in result.absent],

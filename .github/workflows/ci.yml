@@ -819,6 +819,53 @@ jobs:
           ], d["unread"]
           PY
 
+      # logbook#109: under bash -e, `n=$(grep -c …)` ends the step when the
+      # count is 0, before the line written to say so. Not a finding, so the
+      # exit is 0; it goes under `fails before its check:`. The `|| true`
+      # form next to it is the fix and must not be listed. Both are then run
+      # as the runner would, over output with nothing to count, so the
+      # verdict is checked against bash and not only against itself.
+      - name: the shape logbook#109 was filed for
+        run: |
+          set -euo pipefail
+          mkdir -p capture/.github/workflows
+          printf '%s\n' \
+            "'on': push" \
+            "jobs:" \
+            "  j:" \
+            "    steps:" \
+            "      - run: |" \
+            "          n=\$(grep -c '^refused' out.txt)" \
+            "          test \"\$n\" -eq 8 || { echo \"expected 8, got \$n\"; exit 1; }" \
+            "      - run: |" \
+            "          n=\$(grep -c '^refused' out.txt) || true" \
+            "          test \"\$n\" -eq 8 || { echo \"expected 8, got \$n\"; exit 1; }" \
+            > capture/.github/workflows/ci.yml
+          cat capture/.github/workflows/ci.yml
+
+          deadassert capture --json > capture.json
+          python - <<'PY'
+          import json
+          d = json.load(open("capture.json"))
+          assert d["findings"] == [], d["findings"]
+          mute = [(m["where"], m["check"]) for m in d["mute"]]
+          assert mute == [("ci.yml:6", "ci.yml:7")], d["mute"]
+          PY
+
+          echo 'all clear' > out.txt
+          sed -n '6,7s/^ *//p' capture/.github/workflows/ci.yml > listed.sh
+          sed -n '9,10s/^ *//p' capture/.github/workflows/ci.yml > fixed.sh
+          set +e
+          bash -e listed.sh > listed.out; listed=$?
+          bash -e fixed.sh > fixed.out; fixed=$?
+          set -e
+          echo "listed: exit $listed, printed '$(cat listed.out)'"
+          echo "fixed:  exit $fixed, printed '$(cat fixed.out)'"
+          test "$listed" -ne 0
+          test ! -s listed.out
+          test "$fixed" -ne 0
+          grep -qxF 'expected 8, got 0' fixed.out
+
       # The assertion above is only worth anything if it can go red. Break
       # one assertion in a copy of this file and check that it does.
       - name: a broken assertion in this file is caught

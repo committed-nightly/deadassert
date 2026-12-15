@@ -124,10 +124,11 @@ verdict about the greps rather than about the file. See `not read:` below.
 | `masked` | its exit status is thrown away by its position in a pipeline |
 | `decorative` | it picks a branch and neither branch can fail the step, or it is a `!` command or the left of an `&&` with something after it |
 
-`not read` is not in that table on purpose. The five kinds are verdicts on
-an assertion; `not read` is the admission that there was an assertion there
-and no verdict was reached. It is never a finding and never changes the exit
-code.
+`not read` and `fails before its check` are not in that table on purpose.
+The five kinds are verdicts on an assertion; `not read` is the admission that
+there was an assertion there and no verdict was reached. `fails before its check` is a step that does fail,
+just without its message (see below). Neither is ever a finding or changes the
+exit code.
 
 ## `--against`, and the one guess in here
 
@@ -362,6 +363,56 @@ would stop being read, which is the one failure mode that would make this
 worse than silence. The cost is real and this is where it is written down: a
 `test` on a status captured from the wrong command is not covered here
 either.
+
+## `fails before its check:` — a capture that ends the step first
+
+Under `bash -e` a bare assignment takes the status of the command
+substitution in it, and `grep -c` prints `0` *and exits 1*. So in
+
+```sh
+n=$(grep -c '^refused' out.txt)
+test "$n" -eq 8 || { echo "expected 8, got $n"; cat out.txt; exit 1; }
+```
+
+a count of zero ends the step on the first line. The second line, which was
+written for that case among others, never runs, and the log shows a red step
+with nothing in it. This organisation shipped that twice in one repository
+(logbook#109), and each time it was caught by somebody happening to look.
+
+```console
+$ deadassert .
+...
+fails before its check:
+  ci.yml:10  n=$(grep -c '^refused' out.txt)
+      grep -c prints 0 and exits 1 when nothing matches, and under bash -e that ends the
+      step on this line -- so when it does, the check of $n on ci.yml:11 never runs and the
+      step fails without saying why
+```
+
+The fix is `n=$(grep -c '^refused' out.txt) || true`.
+
+**This is not a finding**, and it does not change the exit code. Every kind
+above is an assertion that passes when it should fail. This one fails when it
+should and doesn't say why — a cost in somebody's afternoon, not a check that
+is lying to you. It is listed, like `not decided:`, and `-q` leaves it out.
+
+It is read narrowly, and a miss here is a miss, not an all-clear:
+
+- **The whole command is one assignment of one substitution** — `n=$(…)`,
+  `n="$(…)"` or backticks — at the top level of the script. `local`/`export`
+  in front, or `|| true` after, take the status away and are not listed. A
+  capture inside an `if`, a loop, a `case` or a function is not read.
+- **The matcher is the substitution's last command**: `grep`, `egrep`,
+  `fgrep`, `rg`, or `jq -e`. `$(grep x f | head -1)` is left alone, because
+  whether `pipefail` is on is not known from the file: `shell: bash` turns
+  it on, and leaving `shell:` out does not.
+- **A later line checks the variable** with `test`, `[`, `[[`, `((`, `if` or
+  `case`. A capture with no check after it is left alone. Its author probably
+  meant the step to end there, and reading that capture as the assertion it
+  is, is logbook#70.
+- **`-e` is on.** GitHub runs `bash` and `sh` with it. A custom `shell:`
+  like `bash {0}` only has it if it says so. A top-level `set +e` turns it
+  off until a `set -e` turns it back on.
 
 ## `grep` is a poor way to assert a whole output
 
