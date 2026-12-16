@@ -44,7 +44,9 @@ deadassert --json
 Exit code is 0 when there is nothing to report, 1 when there is, and 2 when
 `deadassert` could not get an answer — no workflow files, or none that
 parse. On exit 2 nothing is printed to stdout, so a run that failed can
-never be read as a clean one.
+never be read as a clean one. A crash is exit 2 as well, not Python's 1: the
+traceback is still printed, and the last line of stderr says it was a bug in
+`deadassert` rather than a finding.
 
 A workflow with no assertions in it exits 0, but says so in its own words
 rather than reporting a clean one.
