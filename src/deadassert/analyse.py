@@ -298,14 +298,18 @@ def analyse(
 
     output_lines: list[str] | None = None
     if against is not None:
-        with open(against, encoding="utf-8") as handle:
+        # Captured CI output can carry a stray byte that is not UTF-8. Every
+        # pattern comes from a workflow, which is text, so no pattern can
+        # contain that byte: replacing it costs no match that was possible,
+        # and the rest of the line still matches. Refusing would cost the run.
+        with open(against, encoding="utf-8", errors="replace") as handle:
             output_lines = handle.read().split("\n")
 
     for rel in relative:
         try:
             workflow = workflows.load(root, rel)
         except WorkflowError as exc:
-            result.unreadable.append((rel, str(exc)))
+            result.unreadable.append((rel, exc.reason))
             continue
         result.files.append(rel)
         for label, shell_name in workflow.foreign:

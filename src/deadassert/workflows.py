@@ -42,7 +42,18 @@ POSIX_SHELLS = ("bash", "sh", "dash", "zsh", "ksh")
 
 
 class WorkflowError(ValueError):
-    """A file that could not be read as a workflow."""
+    """A file that could not be read as a workflow.
+
+    The path and the reason are kept apart. Whoever reports it already has
+    the path in hand and prints it once (logbook#115: it came out twice,
+    because this message and its caller both put it in front). `str()` still
+    reads `<path>: <reason>`, for anyone calling `load` on its own.
+    """
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
 
 
 @dataclass
@@ -193,6 +204,25 @@ def _run_marks(text: str) -> dict[tuple[str, int], int]:
     return marks
 
 
+def _yaml_reason(exc: yaml.YAMLError, text: str) -> str:
+    """PyYAML's error as one line: where, then what.
+
+    `str()` of one is several lines, quotes the source with a caret, and
+    calls the file `"<unicode string>"`. On stderr each diagnostic is one
+    line that starts with the path, and the caller has the path.
+    """
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None)
+    if mark is not None and problem:
+        return f"line {mark.line + 1}, column {mark.column + 1}: {problem}"
+    position = getattr(exc, "position", None)  # a ReaderError: a character YAML refuses
+    first = str(exc).split("\n", 1)[0]
+    if isinstance(position, int):
+        line = text.count("\n", 0, position) + 1
+        return f"line {line}: {first}"
+    return first
+
+
 def load(root: str, relative_path: str) -> Workflow:
     """Read one workflow file. Raises `WorkflowError` on anything unreadable."""
     full = os.path.join(root, relative_path)
@@ -200,16 +230,27 @@ def load(root: str, relative_path: str) -> Workflow:
         with open(full, encoding="utf-8") as handle:
             text = handle.read()
     except OSError as exc:
-        raise WorkflowError(f"{relative_path}: {exc}") from exc
+        # `str(exc)` is `[Errno 13] Permission denied: '<full path>'`, the
+        # path a second time in Python's spelling. The reason alone will do.
+        reason = (exc.strerror or "cannot be read").lower()
+        raise WorkflowError(relative_path, reason) from exc
+    except UnicodeDecodeError as exc:
+        # Not an OSError, so this used to escape as a traceback, and Python
+        # exits 1 on one, which is this tool's code for "findings".
+        # `read()` decodes the whole file at once, so `exc.object` is all of
+        # it and `exc.start` is the byte's offset in the file.
+        line = exc.object.count(b"\n", 0, exc.start) + 1
+        byte = exc.object[exc.start]
+        raise WorkflowError(relative_path, f"not UTF-8 (byte 0x{byte:02x} on line {line})") from exc
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise WorkflowError(f"{relative_path}: not valid YAML: {exc}") from exc
+        raise WorkflowError(relative_path, f"not valid YAML: {_yaml_reason(exc, text)}") from exc
 
     if doc is None:
-        raise WorkflowError(f"{relative_path}: empty file")
+        raise WorkflowError(relative_path, "empty file")
     if not isinstance(doc, dict):
-        raise WorkflowError(f"{relative_path}: top level is not a mapping")
+        raise WorkflowError(relative_path, "top level is not a mapping")
 
     workflow = Workflow(path=relative_path, name=str(doc.get("name") or relative_path))
     marks = _run_marks(text)
