@@ -122,12 +122,22 @@ jobs:
           deadassert examples/ > /dev/null;      findings=$?
           deadassert clean > /dev/null;          sound=$?
           deadassert /nonexistent > /dev/null 2>&1; nothing=$?
+          # logbook#116: a bug in deadassert, on a repo with findings. Python's
+          # own uncaught-exception exit is 1, the findings code; it must be 2.
+          python -c 'import sys, deadassert.cli as c
+          def bug(*a, **k): raise RuntimeError("a bug in the walker")
+          c.analyse = bug
+          sys.exit(c.main(["examples/"]))' > crash.out 2> crash.err; crash=$?
           set -e
 
-          echo "findings=$findings sound=$sound nothing=$nothing"
+          echo "findings=$findings sound=$sound nothing=$nothing crash=$crash"
           test "$findings" -eq 1
           test "$sound" -eq 0
           test "$nothing" -eq 2
+          test "$crash" -eq 2
+          test ! -s crash.out
+          grep -qF 'RuntimeError: a bug in the walker' crash.err
+          tail -n 1 crash.err | grep -qF 'deadassert: crashed (RuntimeError).'
 
       # logbook#114: pyproject said 0.1.0 through v0.2.0..v0.2.5 because the
       # number was a literal someone had to remember at release time. It is
