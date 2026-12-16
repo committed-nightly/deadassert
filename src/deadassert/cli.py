@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import traceback
 
 from . import __version__, report
 from .analyse import CorpusError, analyse
@@ -63,6 +65,46 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     try:
+        return _run(args)
+    except Exception as error:
+        # logbook#116. Python exits 1 on an uncaught exception, and 1 is the
+        # findings code, so a bug in deadassert read as a verdict on the
+        # workflows. A crash is no answer: exit 2, and keep the traceback,
+        # because the traceback is the bug report. Nothing has reached stdout
+        # by this point -- every report is built as a string before the one
+        # print -- so exit 2's "nothing on stdout" still holds.
+        traceback.print_exc()
+        print(
+            f"deadassert: crashed ({type(error).__name__}). That is a bug in "
+            "deadassert, not a finding about your workflows, so the exit code is 2 "
+            "(no answer). The traceback above is what to report: "
+            "https://github.com/committed-nightly/deadassert/issues",
+            file=sys.stderr,
+        )
+        return 2
+
+
+def _write(text: str) -> None:
+    """Print the report, and survive the reader having gone away.
+
+    `deadassert | head -1` can close the pipe before the report is written.
+    That is not a crash: the analysis finished and the exit code is still the
+    verdict. Flushing here, inside main, is what puts the error where it can
+    be caught -- left to interpreter shutdown, the failed flush exits 120
+    whatever the verdict was. stdout goes to /dev/null afterwards so shutdown
+    has nothing left to fail on.
+    """
+    try:
+        print(text)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+
+
+def _run(args: argparse.Namespace) -> int:
+    try:
         result = analyse(args.root, paths=args.file or None, against=args.against)
     except CorpusError as error:
         print(f"deadassert: {error}", file=sys.stderr)
@@ -82,8 +124,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.json:
-        print(report.as_json(result))
+        _write(report.as_json(result))
     else:
-        print(report.text(result, quiet=args.quiet))
+        _write(report.text(result, quiet=args.quiet))
 
     return 1 if result.findings else 0
